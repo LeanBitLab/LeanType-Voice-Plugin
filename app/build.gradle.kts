@@ -107,7 +107,8 @@ android {
             }
             ndk {
                 // the compat build is a single arm64 APK, there are no ABI splits (see below)
-                abiFilters += if (compatCpu) listOf("arm64-v8a") else onlyAbis ?: listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+                // with -Pvoice.abis the ABI splits alone choose (both together is an error)
+                if (onlyAbis == null || compatCpu) abiFilters += if (compatCpu) listOf("arm64-v8a") else listOf("arm64-v8a", "armeabi-v7a", "x86_64")
             }
         }
     }
