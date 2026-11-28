@@ -157,7 +157,7 @@ class WhisperEngine {
                 if (!isCancelled.get() && utteranceBuffer.isNotEmpty()) {
                     Log.i(TAG, "EOF flush: transcribing ${utteranceBuffer.size} samples (%.2f sec)".format(utteranceBuffer.size / 16000.0))
                     val text = transcribeAndEmit(utteranceBuffer, language, numThreads, customPrompt, callback)
-                    Log.i(TAG, "EOF result: '$text'")
+                    Log.i(TAG, "EOF result: ${text.length} chars")
                     utteranceBuffer.clear()
                 } else if (!isCancelled.get()) {
                     Log.i(TAG, "EOF with empty buffer, emitting empty final")
@@ -214,10 +214,10 @@ class WhisperEngine {
         val floatPcm = FloatArray(pcm.size) { pcm[it] / 32768.0f }
         return try {
             val rawText = WhisperNative.transcribe(contextPtr, floatPcm, language, threads, prompt)
-            Log.i(TAG, "JNI transcribe returned: '$rawText'")
+            Log.i(TAG, "JNI transcribe returned ${rawText.length} chars")
             val finalText = rawText.trim()
             if (!isCancelled.get()) {
-                Log.i(TAG, "Emitting onFinal: '$finalText'")
+                Log.i(TAG, "Emitting onFinal: ${finalText.length} chars")
                 callback.onFinal(finalText)
             }
             finalText

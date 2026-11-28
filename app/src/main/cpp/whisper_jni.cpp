@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <jni.h>
+#include <algorithm>
+#include <cstring>
+#include <chrono>
 #include <string>
 #include <vector>
 #include <android/log.h>
@@ -123,13 +126,24 @@ Java_com_leanbitlab_leantype_voice_offline_engine_WhisperNative_transcribe(
         params.detect_language = false;
     }
 
-    LOGI("Starting whisper_full: samples=%d (%.2f sec), language=%s, is_multilingual=%d, threads=%d, prompt=%s",
-         len, (float)len / 16000.0f, params.language, is_multilingual, params.n_threads,
-         params.initial_prompt ? params.initial_prompt : "<none>");
+    // Whisper computes a 30 s window (1500 audio frames, 50 per second) even for 3 s of speech. A window
+    // fitting the audio, with some room, makes the encoder several times faster. Only up to 30 s: longer
+    // audio is cut into 30 s windows, all of them full.
+    const float seconds = (float) len / WHISPER_SAMPLE_RATE;
+    if (seconds < 30.0f) {
+        const int frames = (int) (seconds * 50.0f) + 64;
+        params.audio_ctx = std::min(1500, ((frames + 63) / 64) * 64);
+    }
 
+    // only numbers, never the prompt or the text: they are what the user said
+    LOGI("Starting whisper_full: %.2f s of audio, audio_ctx %d, language %s, threads %d, prompt %s",
+         seconds, params.audio_ctx, params.language, params.n_threads, params.initial_prompt ? "yes" : "no");
+
+    const auto start = std::chrono::steady_clock::now();
     int ret = whisper_full(ctx, params, samples, len);
+    const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
 
-    LOGI("whisper_full completed with code: %d", ret);
+    LOGI("whisper_full completed with code %d in %lld ms", ret, ms);
 
     if (lang_str != nullptr) {
         env->ReleaseStringUTFChars(language, lang_str);
@@ -157,7 +171,7 @@ Java_com_leanbitlab_leantype_voice_offline_engine_WhisperNative_transcribe(
             }
         }
     }
-    LOGI("whisper_full accumulated result: '%s'", result.c_str());
+    LOGI("whisper_full result: %zu bytes", result.size());
 
     return env->NewStringUTF(result.c_str());
 }

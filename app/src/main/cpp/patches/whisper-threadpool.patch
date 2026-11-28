@@ -1,0 +1,75 @@
+diff --git a/src/whisper.cpp b/src/whisper.cpp
+index 0336bf7..1033332 100644
+--- a/src/whisper.cpp
++++ b/src/whisper.cpp
+@@ -6,6 +6,10 @@
+ #include "ggml-cpp.h"
+ #include "ggml-alloc.h"
+ #include "ggml-backend.h"
++#include "ggml-cpu.h"
++
++#include <mutex>
++#include <sched.h>
+ 
+ #ifdef WHISPER_USE_COREML
+ #include "coreml/whisper-encoder.h"
+@@ -169,6 +173,48 @@ static bool ggml_graph_compute_helper(
+     return ggml_backend_graph_compute(backend.get(), graph) == GGML_STATUS_SUCCESS;
+ }
+ 
++// LeanType: one thread pool for the CPU backend, kept while the process runs, on the fastest cores.
++// Without it ggml starts and ends threads for every graph, so for every decoded token; on phones the new
++// threads also start on slow cores. Same change in the LeanType offline AI plugin doubled its speed.
++static std::vector<int> whisper_fast_cores(int n) {
++#if defined(__linux__)
++    cpu_set_t allowed;
++    CPU_ZERO(&allowed);
++    if (sched_getaffinity(0, sizeof(allowed), &allowed) != 0) return {};
++    std::vector<std::pair<long, int>> cpus;
++    for (int i = 0; i < CPU_SETSIZE && i < GGML_MAX_N_THREADS; i++) {
++        if (!CPU_ISSET(i, &allowed)) continue;
++        long khz = 0;
++        std::ifstream file("/sys/devices/system/cpu/cpu" + std::to_string(i) + "/cpufreq/cpuinfo_max_freq");
++        file >> khz;
++        if (khz <= 0) return {};
++        cpus.emplace_back(khz, i);
++    }
++    std::stable_sort(cpus.begin(), cpus.end(), [](const auto & a, const auto & b) { return a.first > b.first; });
++    std::vector<int> chosen;
++    for (int i = 0; i < n && i < (int) cpus.size(); i++) chosen.push_back(cpus[i].second);
++    return chosen;
++#else
++    (void) n;
++    return {};
++#endif
++}
++
++static ggml_threadpool_t whisper_cpu_threadpool(int n_threads) {
++    static std::mutex mutex;
++    static ggml_threadpool_t pool = nullptr;
++    static int pool_threads = 0;
++    std::lock_guard<std::mutex> lock(mutex);
++    if (pool != nullptr && pool_threads == n_threads) return pool;
++    if (pool != nullptr) ggml_threadpool_free(pool);
++    ggml_threadpool_params params = ggml_threadpool_params_default(n_threads);
++    for (int core : whisper_fast_cores(n_threads)) params.cpumask[core] = true;
++    params.strict_cpu = false;
++    pool = ggml_threadpool_new(&params);
++    pool_threads = pool != nullptr ? n_threads : 0;
++    return pool;
++}
++
+ static bool ggml_graph_compute_helper(
+       ggml_backend_sched_t   sched,
+         struct ggml_cgraph * graph,
+@@ -183,6 +229,10 @@ static bool ggml_graph_compute_helper(
+         if (fn_set_n_threads) {
+             fn_set_n_threads(backend, n_threads);
+         }
++        if (ggml_backend_is_cpu(backend)) {
++            ggml_threadpool_t pool = whisper_cpu_threadpool(n_threads);
++            if (pool != nullptr) ggml_backend_cpu_set_threadpool(backend, pool);
++        }
+     }
+ 
+     const bool t = (ggml_backend_sched_graph_compute(sched, graph) == GGML_STATUS_SUCCESS);

@@ -10,6 +10,8 @@ import java.util.Properties
 
 // -PcompatCpu=true builds the arm64 APK for CPUs without the ARMv8.2 dot-product and FP16 instructions
 val compatCpu = providers.gradleProperty("compatCpu").orNull == "true"
+// -Pvoice.abis=arm64-v8a builds only these ABIs (whisper.cpp takes long to build)
+val onlyAbis = providers.gradleProperty("voice.abis").orNull?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }
 if (compatCpu) {
     // separate output, so that the fast and the compat build do not overwrite each other
     layout.buildDirectory.set(file("build-compat"))
@@ -29,8 +31,8 @@ android {
         applicationId = "com.leanbitlab.leantype.voice.offline"
         minSdk = 21
         targetSdk = 35
-        versionCode = 104
-        versionName = "1.0.4"
+        versionCode = 105
+        versionName = "1.0.5-plus"
 
         // true if the arm64 library of this build needs ARMv8.2 dot-product and FP16 (see CMakeLists.txt)
         buildConfigField("boolean", "ARM64_NEEDS_ARMV82", (!compatCpu).toString())
@@ -105,7 +107,7 @@ android {
             }
             ndk {
                 // the compat build is a single arm64 APK, there are no ABI splits (see below)
-                abiFilters += if (compatCpu) listOf("arm64-v8a") else listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+                abiFilters += if (compatCpu) listOf("arm64-v8a") else onlyAbis ?: listOf("arm64-v8a", "armeabi-v7a", "x86_64")
             }
         }
     }
@@ -114,8 +116,8 @@ android {
         abi {
             isEnable = !compatCpu
             reset()
-            include("arm64-v8a", "armeabi-v7a", "x86_64")
-            isUniversalApk = true
+            include(*(onlyAbis ?: listOf("arm64-v8a", "armeabi-v7a", "x86_64")).toTypedArray())
+            isUniversalApk = onlyAbis == null
         }
     }
 
