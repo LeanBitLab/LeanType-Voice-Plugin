@@ -21,6 +21,49 @@ static void whisper_android_log_callback(enum ggml_log_level level, const char *
     __android_log_print(android_level, "WhisperNativeLog", "%s", text);
 }
 
+/** Runs Whisper and puts the recognized text into [result]; returns the code of whisper_full */
+static int run_whisper(whisper_context *ctx, const whisper_full_params &params, const float *samples, int len,
+                       std::string &result) {
+    const auto start = std::chrono::steady_clock::now();
+    const int ret = whisper_full(ctx, params, samples, len);
+    const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+    LOGI("whisper_full completed with code %d in %lld ms (audio_ctx %d)", ret, ms, params.audio_ctx);
+    if (ret != 0) return ret;
+    const int n_segments = whisper_full_n_segments(ctx);
+    for (int i = 0; i < n_segments; ++i) {
+        const char *text = whisper_full_get_segment_text(ctx, i);
+        if (text == nullptr) continue;
+        std::string s(text);
+        if (s.find("[BLANK_AUDIO]") == std::string::npos && s.find("(blank audio)") == std::string::npos) {
+            result += s;
+        }
+    }
+    return 0;
+}
+
+/** Whether a run of at least 3 words directly repeats itself ("a b c a b c"), ignoring case and punctuation */
+static bool has_repeated_words(const std::string &text) {
+    std::vector<std::string> words;
+    std::string word;
+    for (const char c : text) {
+        if (c == ' ' || c == '\n' || c == '\t') {
+            if (!word.empty()) { words.push_back(word); word.clear(); }
+        } else if (c == '.' || c == ',' || c == '!' || c == '?' || c == ';' || c == ':' || c == '"') {
+            continue;
+        } else {
+            word += (char) ((c >= 'A' && c <= 'Z') ? c - 'A' + 'a' : c);
+        }
+    }
+    if (!word.empty()) words.push_back(word);
+    const size_t n = words.size();
+    for (size_t length = 3; length * 2 <= n; length++) {
+        for (size_t i = 0; i + 2 * length <= n; i++) {
+            if (std::equal(words.begin() + i, words.begin() + i + length, words.begin() + i + length)) return true;
+        }
+    }
+    return false;
+}
+
 extern "C" {
 
 JNIEXPORT jlong JNICALL
@@ -139,11 +182,16 @@ Java_com_leanbitlab_leantype_voice_offline_engine_WhisperNative_transcribe(
     LOGI("Starting whisper_full: %.2f s of audio, audio_ctx %d, language %s, threads %d, prompt %s",
          seconds, params.audio_ctx, params.language, params.n_threads, params.initial_prompt ? "yes" : "no");
 
-    const auto start = std::chrono::steady_clock::now();
-    int ret = whisper_full(ctx, params, samples, len);
-    const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
-
-    LOGI("whisper_full completed with code %d in %lld ms", ret, ms);
+    std::string result;
+    int ret = run_whisper(ctx, params, samples, len, result);
+    // Models not trained for a shorter window (all but the ACFT ones) sometimes repeat a sentence with it:
+    // then once more with the full 30 s window
+    if (ret == 0 && params.audio_ctx > 0 && has_repeated_words(result)) {
+        LOGI("repetition with audio_ctx %d, again with the full window", params.audio_ctx);
+        params.audio_ctx = 0;
+        result.clear();
+        ret = run_whisper(ctx, params, samples, len, result);
+    }
 
     if (lang_str != nullptr) {
         env->ReleaseStringUTFChars(language, lang_str);
@@ -156,20 +204,6 @@ Java_com_leanbitlab_leantype_voice_offline_engine_WhisperNative_transcribe(
     if (ret != 0) {
         LOGE("whisper_full failed with code: %d", ret);
         return env->NewStringUTF("");
-    }
-
-    std::string result;
-    const int n_segments = whisper_full_n_segments(ctx);
-    LOGI("whisper_full segment count: %d", n_segments);
-    for (int i = 0; i < n_segments; ++i) {
-        const char *text = whisper_full_get_segment_text(ctx, i);
-        if (text != nullptr) {
-            std::string s(text);
-            if (s.find("[BLANK_AUDIO]") == std::string::npos &&
-                s.find("(blank audio)") == std::string::npos) {
-                result += s;
-            }
-        }
     }
     LOGI("whisper_full result: %zu bytes", result.size());
 
