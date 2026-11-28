@@ -107,18 +107,18 @@ android {
             }
             ndk {
                 // the compat build is a single arm64 APK, there are no ABI splits (see below)
-                // with -Pvoice.abis the ABI splits alone choose (both together is an error)
-                if (onlyAbis == null || compatCpu) abiFilters += if (compatCpu) listOf("arm64-v8a") else listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+                // with -Pvoice.abis one APK with only these ABIs, without splits
+                abiFilters += if (compatCpu) listOf("arm64-v8a") else onlyAbis ?: listOf("arm64-v8a", "armeabi-v7a", "x86_64")
             }
         }
     }
 
     splits {
         abi {
-            isEnable = !compatCpu
+            isEnable = !compatCpu && onlyAbis == null
             reset()
-            include(*(onlyAbis ?: listOf("arm64-v8a", "armeabi-v7a", "x86_64")).toTypedArray())
-            isUniversalApk = onlyAbis == null
+            include("arm64-v8a", "armeabi-v7a", "x86_64")
+            isUniversalApk = true
         }
     }
 
@@ -129,7 +129,11 @@ android {
             if (abi != null) {
                 output.outputFileName = "voice_plugin-$abi.apk"
             } else {
-                output?.outputFileName = if (compatCpu) "voice_plugin-arm64-v8a-compat.apk" else "voice_plugin.apk"
+                output?.outputFileName = when {
+                    compatCpu -> "voice_plugin-arm64-v8a-compat.apk"
+                    onlyAbis != null -> "voice_plugin-${onlyAbis.joinToString("-")}.apk"
+                    else -> "voice_plugin.apk"
+                }
             }
         }
     }
