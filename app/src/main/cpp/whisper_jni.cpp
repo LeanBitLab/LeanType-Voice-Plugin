@@ -7,6 +7,8 @@
 #include <vector>
 #include <android/log.h>
 #include "whisper.h"
+#include "ggml-backend.h"
+#include <dlfcn.h>
 
 #define TAG "WhisperJNI"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -65,6 +67,22 @@ static bool has_repeated_words(const std::string &text) {
 }
 
 extern "C" {
+
+// The CPU backend is loaded at runtime, the variant that fits this CPU, from the folder of this library
+JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM * /* vm */, void * /* reserved */) {
+    Dl_info info;
+    if (dladdr((void *) &JNI_OnLoad, &info) != 0 && info.dli_fname != nullptr) {
+        std::string dir(info.dli_fname);
+        dir = dir.substr(0, dir.find_last_of('/'));
+        ggml_backend_load_all_from_path(dir.c_str());
+        LOGI("ggml backends loaded from the library folder, %zu devices", ggml_backend_dev_count());
+    } else {
+        ggml_backend_load_all();
+        LOGI("ggml backends loaded, %zu devices", ggml_backend_dev_count());
+    }
+    return JNI_VERSION_1_6;
+}
+
 
 JNIEXPORT jlong JNICALL
 Java_com_leanbitlab_leantype_voice_offline_engine_WhisperNative_init(

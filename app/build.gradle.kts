@@ -31,15 +31,18 @@ android {
         applicationId = "com.leanbitlab.leantype.voice.offline"
         minSdk = 21
         targetSdk = 35
-        versionCode = 106
-        versionName = "1.0.6-plus"
+        versionCode = 107
+        versionName = "1.0.7-plus"
 
         // true if the arm64 library of this build needs ARMv8.2 dot-product and FP16 (see CMakeLists.txt)
-        buildConfigField("boolean", "ARM64_NEEDS_ARMV82", (!compatCpu).toString())
+        // false: the CPU backend is loaded at runtime in the variant that fits the CPU (see CMakeLists.txt)
+        buildConfigField("boolean", "ARM64_NEEDS_ARMV82", "false")
 
         externalNativeBuild {
             cmake {
-                arguments("-DCMAKE_BUILD_TYPE=Release", "-DWHISPER_NO_OPENMP=ON", "-DVOICE_COMPAT_CPU=${if (compatCpu) "ON" else "OFF"}")
+                // shared C++ runtime: whisper, ggml and the CPU backend variants are separate libraries
+                arguments("-DCMAKE_BUILD_TYPE=Release", "-DWHISPER_NO_OPENMP=ON", "-DANDROID_STL=c++_shared",
+                    "-DVOICE_COMPAT_CPU=${if (compatCpu) "ON" else "OFF"}")
                 cFlags("-O3", "-DNDEBUG")
                 cppFlags("-O3", "-DNDEBUG")
             }
@@ -53,6 +56,11 @@ android {
 
     kotlinOptions {
         jvmTarget = "17"
+    }
+
+    packaging {
+        // extracted to the library folder: ggml loads the CPU backend variants from there by path
+        jniLibs.useLegacyPackaging = true
     }
 
     buildFeatures {

@@ -1,19 +1,19 @@
 diff --git a/src/whisper.cpp b/src/whisper.cpp
-index 0336bf7..1033332 100644
+index 0336bf7..8593ec3 100644
 --- a/src/whisper.cpp
 +++ b/src/whisper.cpp
 @@ -6,6 +6,10 @@
  #include "ggml-cpp.h"
  #include "ggml-alloc.h"
  #include "ggml-backend.h"
-+#include "ggml-cpu.h"
++#include "ggml-cpu.h" // types only: the CPU backend may be loaded at runtime, its functions are looked up
 +
 +#include <mutex>
 +#include <sched.h>
  
  #ifdef WHISPER_USE_COREML
  #include "coreml/whisper-encoder.h"
-@@ -169,6 +173,48 @@ static bool ggml_graph_compute_helper(
+@@ -169,6 +173,51 @@ static bool ggml_graph_compute_helper(
      return ggml_backend_graph_compute(backend.get(), graph) == GGML_STATUS_SUCCESS;
  }
  
@@ -44,17 +44,20 @@ index 0336bf7..1033332 100644
 +#endif
 +}
 +
-+static ggml_threadpool_t whisper_cpu_threadpool(int n_threads) {
++static ggml_threadpool_t whisper_cpu_threadpool(ggml_backend_reg_t reg, int n_threads) {
 +    static std::mutex mutex;
 +    static ggml_threadpool_t pool = nullptr;
 +    static int pool_threads = 0;
 +    std::lock_guard<std::mutex> lock(mutex);
 +    if (pool != nullptr && pool_threads == n_threads) return pool;
-+    if (pool != nullptr) ggml_threadpool_free(pool);
++    auto * new_fn  = (decltype(ggml_threadpool_new)  *) ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_new");
++    auto * free_fn = (decltype(ggml_threadpool_free) *) ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_free");
++    if (new_fn == nullptr || free_fn == nullptr) return nullptr;
++    if (pool != nullptr) free_fn(pool);
 +    ggml_threadpool_params params = ggml_threadpool_params_default(n_threads);
 +    for (int core : whisper_fast_cores(n_threads)) params.cpumask[core] = true;
 +    params.strict_cpu = false;
-+    pool = ggml_threadpool_new(&params);
++    pool = new_fn(&params);
 +    pool_threads = pool != nullptr ? n_threads : 0;
 +    return pool;
 +}
@@ -62,13 +65,14 @@ index 0336bf7..1033332 100644
  static bool ggml_graph_compute_helper(
        ggml_backend_sched_t   sched,
          struct ggml_cgraph * graph,
-@@ -183,6 +229,10 @@ static bool ggml_graph_compute_helper(
+@@ -183,6 +232,11 @@ static bool ggml_graph_compute_helper(
          if (fn_set_n_threads) {
              fn_set_n_threads(backend, n_threads);
          }
-+        if (ggml_backend_is_cpu(backend)) {
-+            ggml_threadpool_t pool = whisper_cpu_threadpool(n_threads);
-+            if (pool != nullptr) ggml_backend_cpu_set_threadpool(backend, pool);
++        if (dev != nullptr && reg != nullptr && ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU) {
++            auto * set_pool_fn = (decltype(ggml_backend_cpu_set_threadpool) *) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cpu_set_threadpool");
++            ggml_threadpool_t pool = set_pool_fn != nullptr ? whisper_cpu_threadpool(reg, n_threads) : nullptr;
++            if (pool != nullptr) set_pool_fn(backend, pool);
 +        }
      }
  
