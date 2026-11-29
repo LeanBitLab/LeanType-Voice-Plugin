@@ -115,6 +115,12 @@ Java_com_leanbitlab_leantype_voice_offline_engine_WhisperNative_init(
     whisper_context_params cparams = whisper_context_default_params();
     cparams.use_gpu = false;
 
+    // without a loaded CPU backend whisper.cpp would crash the process instead of failing
+    if (ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU) == nullptr) {
+        LOGE("no CPU backend loaded");
+        env->ReleaseStringUTFChars(model_path, path);
+        return 0;
+    }
     struct whisper_context *ctx = whisper_init_from_file_with_params(path, cparams);
     env->ReleaseStringUTFChars(model_path, path);
 
@@ -203,10 +209,13 @@ Java_com_leanbitlab_leantype_voice_offline_engine_WhisperNative_transcribe(
     // Whisper computes a 30 s window (1500 audio frames, 50 per second) even for 3 s of speech. A window
     // fitting the audio, with some room, makes the encoder several times faster. Only up to 30 s: longer
     // audio is cut into 30 s windows, all of them full.
+    // Not for languages written without spaces: the repetition check below can't see repeats there.
     const float seconds = (float) len / WHISPER_SAMPLE_RATE;
-    if (seconds < 30.0f) {
+    static const std::set<std::string> no_spaces = {"zh", "ja", "th", "lo", "my", "km", "bo", "yue"};
+    if (seconds < 30.0f && no_spaces.count(params.language) == 0) {
         const int frames = (int) (seconds * 50.0f) + 64;
-        params.audio_ctx = std::min(1500, ((frames + 63) / 64) * 64);
+        const int audio_ctx = ((frames + 63) / 64) * 64;
+        if (audio_ctx < 1500) params.audio_ctx = audio_ctx;
     }
 
     // only numbers, never the prompt or the text: they are what the user said
@@ -220,8 +229,9 @@ Java_com_leanbitlab_leantype_voice_offline_engine_WhisperNative_transcribe(
     if (ret == 0 && params.audio_ctx > 0 && has_repeated_words(result)) {
         LOGI("repetition with audio_ctx %d, again with the full window", params.audio_ctx);
         params.audio_ctx = 0;
-        result.clear();
-        ret = run_whisper(ctx, params, samples, len, result);
+        std::string again;
+        // if the second run fails, the first result is still better than nothing
+        if (run_whisper(ctx, params, samples, len, again) == 0) result = again;
     }
 
     if (lang_str != nullptr) {
