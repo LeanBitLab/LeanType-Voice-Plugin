@@ -2,7 +2,7 @@ diff --git a/src/whisper.cpp b/src/whisper.cpp
 index 0336bf7..8593ec3 100644
 --- a/src/whisper.cpp
 +++ b/src/whisper.cpp
-@@ -6,6 +6,11 @@
+@@ -6,6 +6,12 @@
  #include "ggml-cpp.h"
  #include "ggml-alloc.h"
  #include "ggml-backend.h"
@@ -11,10 +11,11 @@ index 0336bf7..8593ec3 100644
 +#include <map>
 +#include <mutex>
 +#include <sched.h>
++#include <unistd.h>
  
  #ifdef WHISPER_USE_COREML
  #include "coreml/whisper-encoder.h"
-@@ -169,6 +174,52 @@ static bool ggml_graph_compute_helper(
+@@ -169,6 +175,54 @@ static bool ggml_graph_compute_helper(
      return ggml_backend_graph_compute(backend.get(), graph) == GGML_STATUS_SUCCESS;
  }
  
@@ -25,7 +26,9 @@ index 0336bf7..8593ec3 100644
 +#if defined(__linux__)
 +    cpu_set_t allowed;
 +    CPU_ZERO(&allowed);
-+    if (sched_getaffinity(0, sizeof(allowed), &allowed) != 0) return {};
++    // the cores of the process (its main thread), not of this thread: ggml pins the thread that creates a
++    // pool to that pool's cores, so after a pool for 4 threads a pool for 6 would get only those 4 cores
++    if (sched_getaffinity(getpid(), sizeof(allowed), &allowed) != 0) return {};
 +    std::vector<std::pair<long, int>> cpus;
 +    for (int i = 0; i < CPU_SETSIZE && i < GGML_MAX_N_THREADS; i++) {
 +        if (!CPU_ISSET(i, &allowed)) continue;
@@ -67,7 +70,7 @@ index 0336bf7..8593ec3 100644
  static bool ggml_graph_compute_helper(
        ggml_backend_sched_t   sched,
          struct ggml_cgraph * graph,
-@@ -183,6 +234,11 @@ static bool ggml_graph_compute_helper(
+@@ -183,6 +237,11 @@ static bool ggml_graph_compute_helper(
          if (fn_set_n_threads) {
              fn_set_n_threads(backend, n_threads);
          }
