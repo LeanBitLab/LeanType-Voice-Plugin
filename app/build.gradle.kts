@@ -31,8 +31,8 @@ android {
         applicationId = "com.leanbitlab.leantype.voice.offline"
         minSdk = 21
         targetSdk = 35
-        versionCode = 109
-        versionName = "1.0.9-plus"
+        versionCode = 110
+        versionName = "1.1.0"
 
         // true if the arm64 library of this build needs ARMv8.2 dot-product and FP16 (see CMakeLists.txt)
         // false: the CPU backend is loaded at runtime in the variant that fits the CPU (see CMakeLists.txt)
