@@ -10,13 +10,15 @@
 #include "whisper.h"
 #include "ggml-backend.h"
 #include <dlfcn.h>
+#include <sched.h>
+#include <unistd.h>
 
 #define TAG "WhisperJNI"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
 
 static void whisper_android_log_callback(enum ggml_log_level level, const char * text, void * /* user_data */) {
-    if (text == nullptr) return;
+    if (text == nullptr || level == GGML_LOG_LEVEL_DEBUG) return;
     int android_level = ANDROID_LOG_INFO;
     if (level == GGML_LOG_LEVEL_ERROR) android_level = ANDROID_LOG_ERROR;
     else if (level == GGML_LOG_LEVEL_WARN) android_level = ANDROID_LOG_WARN;
@@ -97,11 +99,33 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM * /* vm */, void * /* reserved */) {
 }
 
 
-JNIEXPORT jlong JNICALL
-Java_com_leanbitlab_leantype_voice_offline_engine_WhisperNative_init(
-        JNIEnv *env,
-        jobject /* this */,
-        jstring model_path) {
+/** Releases JNI resources when leaving the scope, also through an exception */
+struct ScopedUtfChars {
+    JNIEnv *env; jstring str; const char *chars;
+    ScopedUtfChars(JNIEnv *e, jstring s) : env(e), str(s), chars(s != nullptr ? e->GetStringUTFChars(s, nullptr) : nullptr) {}
+    ~ScopedUtfChars() { if (chars != nullptr) env->ReleaseStringUTFChars(str, chars); }
+};
+struct ScopedFloats {
+    JNIEnv *env; jfloatArray array; jfloat *data;
+    ScopedFloats(JNIEnv *e, jfloatArray a) : env(e), array(a), data(e->GetFloatArrayElements(a, nullptr)) {}
+    ~ScopedFloats() { if (data != nullptr) env->ReleaseFloatArrayElements(array, data, JNI_ABORT); }
+};
+
+/**
+ * Threads limited to the cores the process may use (at least 1): more threads than cores only wait for
+ * each other, and every thread count gets its own pool that is kept, so the number of pools stays small.
+ */
+static int clamp_threads(int requested) {
+    int cores = 0;
+    cpu_set_t allowed;
+    CPU_ZERO(&allowed);
+    if (sched_getaffinity(getpid(), sizeof(allowed), &allowed) == 0) cores = CPU_COUNT(&allowed);
+    if (cores <= 0) cores = 8;
+    if (requested <= 0) requested = 4;
+    return std::max(1, std::min(requested, cores));
+}
+
+static jlong init_impl(JNIEnv *env, jstring model_path) {
     if (model_path == nullptr) {
         LOGE("Model path is null");
         return 0;
@@ -109,21 +133,19 @@ Java_com_leanbitlab_leantype_voice_offline_engine_WhisperNative_init(
 
     whisper_log_set(whisper_android_log_callback, nullptr);
 
-    const char *path = env->GetStringUTFChars(model_path, nullptr);
-    LOGI("Initializing whisper from file: %s", path);
+    // without a loaded CPU backend whisper.cpp would crash the process instead of failing
+    if (ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU) == nullptr) {
+        LOGE("no CPU backend loaded");
+        return 0;
+    }
 
     whisper_context_params cparams = whisper_context_default_params();
     cparams.use_gpu = false;
 
-    // without a loaded CPU backend whisper.cpp would crash the process instead of failing
-    if (ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU) == nullptr) {
-        LOGE("no CPU backend loaded");
-        env->ReleaseStringUTFChars(model_path, path);
-        return 0;
-    }
-    struct whisper_context *ctx = whisper_init_from_file_with_params(path, cparams);
-    env->ReleaseStringUTFChars(model_path, path);
-
+    ScopedUtfChars path(env, model_path);
+    if (path.chars == nullptr) return 0;
+    LOGI("Initializing whisper from file: %s", path.chars);
+    struct whisper_context *ctx = whisper_init_from_file_with_params(path.chars, cparams);
     if (ctx == nullptr) {
         LOGE("Failed to initialize whisper context from file");
         return 0;
@@ -133,41 +155,20 @@ Java_com_leanbitlab_leantype_voice_offline_engine_WhisperNative_init(
     return reinterpret_cast<jlong>(ctx);
 }
 
-JNIEXPORT void JNICALL
-Java_com_leanbitlab_leantype_voice_offline_engine_WhisperNative_free(
-        JNIEnv * /* env */,
-        jobject /* this */,
-        jlong context_ptr) {
-    if (context_ptr != 0) {
-        auto *ctx = reinterpret_cast<struct whisper_context *>(context_ptr);
-        LOGI("Freeing whisper context: %p", ctx);
-        whisper_free(ctx);
-    }
-}
-
-JNIEXPORT jstring JNICALL
-Java_com_leanbitlab_leantype_voice_offline_engine_WhisperNative_transcribe(
-        JNIEnv *env,
-        jobject /* this */,
-        jlong context_ptr,
-        jfloatArray pcm_data,
-        jstring language,
-        jint threads,
-        jstring initial_prompt) {
-    if (context_ptr == 0 || pcm_data == nullptr) {
-        return env->NewStringUTF("");
-    }
+/** The recognized text as UTF-8 bytes: JNI's NewStringUTF only takes modified UTF-8, the model may emit other bytes */
+static std::string transcribe_impl(JNIEnv *env, jlong context_ptr, jfloatArray pcm_data, jstring language,
+                                   jint threads, jstring initial_prompt) {
+    if (context_ptr == 0 || pcm_data == nullptr) return "";
 
     auto *ctx = reinterpret_cast<struct whisper_context *>(context_ptr);
-    jsize len = env->GetArrayLength(pcm_data);
-    if (len <= 0) {
-        return env->NewStringUTF("");
-    }
+    const jsize len = env->GetArrayLength(pcm_data);
+    if (len <= 0) return "";
 
-    jfloat *samples = env->GetFloatArrayElements(pcm_data, nullptr);
+    ScopedFloats samples(env, pcm_data);
+    if (samples.data == nullptr) return "";
 
     whisper_full_params params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
-    params.n_threads = threads > 0 ? threads : 4;
+    params.n_threads = clamp_threads(threads);
     params.single_segment = false;
     params.no_context = true;
     params.no_timestamps = true;
@@ -180,25 +181,16 @@ Java_com_leanbitlab_leantype_voice_offline_engine_WhisperNative_transcribe(
     params.suppress_nst = true;
 
     const bool is_multilingual = whisper_is_multilingual(ctx) != 0;
-    const char *lang_str = nullptr;
-    if (language != nullptr) {
-        lang_str = env->GetStringUTFChars(language, nullptr);
-    }
-
-    const char *prompt_str = nullptr;
-    if (initial_prompt != nullptr) {
-        prompt_str = env->GetStringUTFChars(initial_prompt, nullptr);
-        if (prompt_str != nullptr && strlen(prompt_str) > 0) {
-            params.initial_prompt = prompt_str;
-        }
-    }
+    ScopedUtfChars lang(env, language);
+    ScopedUtfChars prompt(env, initial_prompt);
+    if (prompt.chars != nullptr && strlen(prompt.chars) > 0) params.initial_prompt = prompt.chars;
 
     std::string active_lang = "en";
     if (!is_multilingual) {
         params.language = "en";
         params.detect_language = false;
-    } else if (lang_str != nullptr && std::string(lang_str) != "auto" && std::string(lang_str).length() > 0) {
-        active_lang = lang_str;
+    } else if (lang.chars != nullptr && std::string(lang.chars) != "auto" && std::string(lang.chars).length() > 0) {
+        active_lang = lang.chars;
         params.language = active_lang.c_str();
         params.detect_language = false;
     } else {
@@ -223,32 +215,73 @@ Java_com_leanbitlab_leantype_voice_offline_engine_WhisperNative_transcribe(
          seconds, params.audio_ctx, params.language, params.n_threads, params.initial_prompt ? "yes" : "no");
 
     std::string result;
-    int ret = run_whisper(ctx, params, samples, len, result);
+    const int ret = run_whisper(ctx, params, samples.data, len, result);
+    if (ret != 0) {
+        LOGE("whisper_full failed with code: %d", ret);
+        return "";
+    }
     // Models not trained for a shorter window (all but the ACFT ones) sometimes repeat a sentence with it:
     // then once more with the full 30 s window
-    if (ret == 0 && params.audio_ctx > 0 && has_repeated_words(result)) {
+    if (params.audio_ctx > 0 && has_repeated_words(result)) {
         LOGI("repetition with audio_ctx %d, again with the full window", params.audio_ctx);
         params.audio_ctx = 0;
         std::string again;
         // if the second run fails, the first result is still better than nothing
-        if (run_whisper(ctx, params, samples, len, again) == 0) result = again;
-    }
-
-    if (lang_str != nullptr) {
-        env->ReleaseStringUTFChars(language, lang_str);
-    }
-    if (prompt_str != nullptr) {
-        env->ReleaseStringUTFChars(initial_prompt, prompt_str);
-    }
-    env->ReleaseFloatArrayElements(pcm_data, samples, JNI_ABORT);
-
-    if (ret != 0) {
-        LOGE("whisper_full failed with code: %d", ret);
-        return env->NewStringUTF("");
+        if (run_whisper(ctx, params, samples.data, len, again) == 0) result = again;
     }
     LOGI("whisper_full result: %zu bytes", result.size());
+    return result;
+}
 
-    return env->NewStringUTF(result.c_str());
+// Every exception is caught here: one through JNI would end the process (e.g. a model file asking for
+// more memory than there is).
+
+JNIEXPORT jlong JNICALL
+Java_com_leanbitlab_leantype_voice_offline_engine_WhisperNative_init(
+        JNIEnv *env,
+        jobject /* this */,
+        jstring model_path) {
+    try {
+        return init_impl(env, model_path);
+    } catch (...) {
+        LOGE("loading the model failed: exception");
+    }
+    return 0;
+}
+
+JNIEXPORT void JNICALL
+Java_com_leanbitlab_leantype_voice_offline_engine_WhisperNative_free(
+        JNIEnv * /* env */,
+        jobject /* this */,
+        jlong context_ptr) {
+    if (context_ptr != 0) {
+        auto *ctx = reinterpret_cast<struct whisper_context *>(context_ptr);
+        LOGI("Freeing whisper context: %p", ctx);
+        whisper_free(ctx);
+    }
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_leanbitlab_leantype_voice_offline_engine_WhisperNative_transcribeBytes(
+        JNIEnv *env,
+        jobject /* this */,
+        jlong context_ptr,
+        jfloatArray pcm_data,
+        jstring language,
+        jint threads,
+        jstring initial_prompt) {
+    std::string result;
+    try {
+        result = transcribe_impl(env, context_ptr, pcm_data, language, threads, initial_prompt);
+    } catch (...) {
+        LOGE("recognition failed: exception");
+        result.clear();
+    }
+    jbyteArray bytes = env->NewByteArray((jsize) result.size());
+    if (bytes != nullptr && !result.empty()) {
+        env->SetByteArrayRegion(bytes, 0, (jsize) result.size(), reinterpret_cast<const jbyte *>(result.data()));
+    }
+    return bytes;
 }
 
 } // extern "C"

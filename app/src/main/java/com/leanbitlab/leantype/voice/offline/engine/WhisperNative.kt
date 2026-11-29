@@ -27,11 +27,21 @@ object WhisperNative {
 
     external fun init(modelPath: String): Long
     external fun free(contextPtr: Long)
-    external fun transcribe(
+    /** The recognized text; decoded here because the native side returns plain UTF-8 bytes */
+    fun transcribe(
         contextPtr: Long,
         pcmData: FloatArray,
         language: String?,
         threads: Int,
         initialPrompt: String? = null
-    ): String
+    ): String = transcribeBytes(contextPtr, pcmData, language, threads, initialPrompt)
+        ?.let { String(it, Charsets.UTF_8) } ?: ""
+
+    private external fun transcribeBytes(
+        contextPtr: Long,
+        pcmData: FloatArray,
+        language: String?,
+        threads: Int,
+        initialPrompt: String?
+    ): ByteArray?
 }
