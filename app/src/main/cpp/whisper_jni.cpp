@@ -165,7 +165,7 @@ static std::string transcribe_impl(JNIEnv *env, jlong context_ptr, jfloatArray p
     if (len <= 0) return "";
 
     ScopedFloats samples(env, pcm_data);
-    if (samples.data == nullptr) return "";
+    if (samples.data == nullptr) return "";  // a Java exception is pending: no further JNI calls
 
     whisper_full_params params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
     params.n_threads = clamp_threads(threads);
@@ -182,7 +182,9 @@ static std::string transcribe_impl(JNIEnv *env, jlong context_ptr, jfloatArray p
 
     const bool is_multilingual = whisper_is_multilingual(ctx) != 0;
     ScopedUtfChars lang(env, language);
+    if (language != nullptr && lang.chars == nullptr) return "";  // out of memory, exception pending
     ScopedUtfChars prompt(env, initial_prompt);
+    if (initial_prompt != nullptr && prompt.chars == nullptr) return "";
     if (prompt.chars != nullptr && strlen(prompt.chars) > 0) params.initial_prompt = prompt.chars;
 
     std::string active_lang = "en";
@@ -277,6 +279,8 @@ Java_com_leanbitlab_leantype_voice_offline_engine_WhisperNative_transcribeBytes(
         LOGE("recognition failed: exception");
         result.clear();
     }
+    // after a failed JNI call (out of memory) a Java exception is pending: return it as is
+    if (env->ExceptionCheck()) return nullptr;
     jbyteArray bytes = env->NewByteArray((jsize) result.size());
     if (bytes != nullptr && !result.empty()) {
         env->SetByteArrayRegion(bytes, 0, (jsize) result.size(), reinterpret_cast<const jbyte *>(result.data()));
