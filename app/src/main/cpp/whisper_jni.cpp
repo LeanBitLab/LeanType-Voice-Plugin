@@ -4,6 +4,7 @@
 #include <cstring>
 #include <chrono>
 #include <string>
+#include <set>
 #include <vector>
 #include <android/log.h>
 #include "whisper.h"
@@ -43,7 +44,12 @@ static int run_whisper(whisper_context *ctx, const whisper_full_params &params, 
     return 0;
 }
 
-/** Whether a run of at least 3 words directly repeats itself ("a b c a b c"), ignoring case and punctuation */
+/**
+ * Whether the text repeats itself: a run of at least 3 words directly repeated ("a b c a b c"), or the same
+ * 5 words twice anywhere. With the shortened window, normal Whisper models sometimes write a part twice,
+ * with small differences ("Bruder" / "Bode"); 5 identical words in a row are still in both copies, while
+ * people rarely say the same 5 words twice in one dictation. Ignores case and punctuation.
+ */
 static bool has_repeated_words(const std::string &text) {
     std::vector<std::string> words;
     std::string word;
@@ -62,6 +68,13 @@ static bool has_repeated_words(const std::string &text) {
         for (size_t i = 0; i + 2 * length <= n; i++) {
             if (std::equal(words.begin() + i, words.begin() + i + length, words.begin() + i + length)) return true;
         }
+    }
+    constexpr size_t SAME_WORDS = 5;
+    std::set<std::string> seen;
+    for (size_t i = 0; i + SAME_WORDS <= n; i++) {
+        std::string key;
+        for (size_t k = 0; k < SAME_WORDS; k++) key += words[i + k] + ' ';
+        if (!seen.insert(key).second) return true;
     }
     return false;
 }
