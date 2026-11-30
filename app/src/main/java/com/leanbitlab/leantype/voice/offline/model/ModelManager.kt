@@ -41,6 +41,7 @@ class ModelManager(
     }
 
     fun isModelReady(engineType: String): Boolean {
+        if (!isKnownEngine(engineType)) return false
         val targetFile = File(modelsDir, engineType)
         if (!targetFile.exists()) return false
 
