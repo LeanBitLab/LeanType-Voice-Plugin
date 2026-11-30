@@ -18,8 +18,14 @@ class WhisperEngine {
 
     private var contextPtr: Long = 0L
     private var loadedModelPath: String? = null
-    private val isRunning = AtomicBoolean(false)
-    private val isCancelled = AtomicBoolean(false)
+    /** Each session has its own flags: a new session must not undo the cancel of an earlier one */
+    private class Session {
+        val running = AtomicBoolean(true)
+        val cancelled = AtomicBoolean(false)
+    }
+    @Volatile private var currentSession: Session? = null
+    /** The session whose audio whisper.cpp is computing right now */
+    @Volatile private var transcribingSession: Session? = null
     private val audioExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "WhisperAudioThread").apply { isDaemon = true }
     }
@@ -91,6 +97,7 @@ class WhisperEngine {
         val floatPcm = FloatArray(pcm.size) { pcm[it] / 32768.0f }
         val numThreads = minOf(4, maxOf(1, Runtime.getRuntime().availableProcessors()))
         val lang = normalizeLanguageTag(language)
+        WhisperNative.resetAbort()
         return try {
             val raw = WhisperNative.transcribe(contextPtr, floatPcm, lang, numThreads)
             raw.trim()
@@ -111,8 +118,8 @@ class WhisperEngine {
             return
         }
 
-        isRunning.set(true)
-        isCancelled.set(false)
+        val session = Session()
+        currentSession = session
         val language = normalizeLanguageTag(config?.languageTag)
         val numThreads = if (config != null && config.cpuThreads > 0) {
             config.cpuThreads
@@ -134,7 +141,7 @@ class WhisperEngine {
                 val shortBuffer = ShortArray(FRAME_SIZE_BYTES / 2)
 
                 // Continuous non-blocking read loop: drains entire audio stream from host pipe
-                while (isRunning.get()) {
+                while (session.running.get()) {
                     val bytesRead = inputStream.read(byteBuffer)
                     if (bytesRead <= 0) {
                         Log.i(TAG, "EOF reached on audio input stream ($bytesRead). Total read bytes: $totalReadBytes")
@@ -153,13 +160,13 @@ class WhisperEngine {
                 }
 
                 // Process full speech utterance on EOF
-                Log.i(TAG, "Processing utterance on EOF (samples=${utteranceBuffer.size}, isCancelled=${isCancelled.get()})")
-                if (!isCancelled.get() && utteranceBuffer.isNotEmpty()) {
+                Log.i(TAG, "Processing utterance on EOF (samples=${utteranceBuffer.size}, isCancelled=${session.cancelled.get()})")
+                if (!session.cancelled.get() && utteranceBuffer.isNotEmpty()) {
                     Log.i(TAG, "EOF flush: transcribing ${utteranceBuffer.size} samples (%.2f sec)".format(utteranceBuffer.size / 16000.0))
-                    val text = transcribeAndEmit(utteranceBuffer, language, numThreads, customPrompt, callback)
+                    val text = transcribeAndEmit(session, utteranceBuffer, language, numThreads, customPrompt, callback)
                     Log.i(TAG, "EOF result: ${text.length} chars")
                     utteranceBuffer.clear()
-                } else if (!isCancelled.get()) {
+                } else if (!session.cancelled.get()) {
                     Log.i(TAG, "EOF with empty buffer, emitting empty final")
                     try {
                         callback.onFinal("")
@@ -169,14 +176,14 @@ class WhisperEngine {
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Whisper audio loop error", e)
-                if (!isCancelled.get()) {
+                if (!session.cancelled.get()) {
                     try {
                         callback.onError(VoiceConstants.VOICE_ERROR_AUDIO_START_FAILED, e.message ?: "Audio processing error")
                     } catch (_: Exception) {}
                 }
             } finally {
-                isRunning.set(false)
-                if (!isCancelled.get()) {
+                session.running.set(false)
+                if (!session.cancelled.get()) {
                     try {
                         Log.i(TAG, "Emitting onSessionEnded")
                         callback.onSessionEnded()
@@ -186,37 +193,45 @@ class WhisperEngine {
                 }
                 try { inputStream?.close() } catch (_: Exception) {}
                 try { audioInput.close() } catch (_: Exception) {}
-                Log.i(TAG, "Whisper session finished. Total read: $totalReadBytes bytes (cancelled=${isCancelled.get()})")
+                Log.i(TAG, "Whisper session finished. Total read: $totalReadBytes bytes (cancelled=${session.cancelled.get()})")
             }
         }
     }
 
     private fun transcribeAndEmit(
+        session: Session,
         samples: List<Short>,
         language: String?,
         threads: Int,
         prompt: String?,
         callback: IVoiceCallback
     ): String {
-        if (isCancelled.get() || contextPtr == 0L || samples.isEmpty()) return ""
+        if (session.cancelled.get() || contextPtr == 0L || samples.isEmpty()) return ""
 
         val rawPcm = ShortArray(samples.size) { samples[it] }
         val pcm = trimLeadingAndTrailingSilence(rawPcm)
 
         if (pcm.isEmpty()) {
             Log.w(TAG, "Peak RMS gate triggered! Audio discarded as silence after trimming")
-            if (!isCancelled.get()) {
+            if (!session.cancelled.get()) {
                 try { callback.onFinal("") } catch (_: Exception) {}
             }
             return ""
         }
 
         val floatPcm = FloatArray(pcm.size) { pcm[it] / 32768.0f }
+        // reset first, then mark the session, then check: a cancel in between is never lost
+        WhisperNative.resetAbort()
+        transcribingSession = session
+        if (session.cancelled.get()) {
+            transcribingSession = null
+            return ""
+        }
         return try {
             val rawText = WhisperNative.transcribe(contextPtr, floatPcm, language, threads, prompt)
             Log.i(TAG, "JNI transcribe returned ${rawText.length} chars")
             val finalText = rawText.trim()
-            if (!isCancelled.get()) {
+            if (!session.cancelled.get()) {
                 Log.i(TAG, "Emitting onFinal: ${finalText.length} chars")
                 callback.onFinal(finalText)
             }
@@ -224,6 +239,8 @@ class WhisperEngine {
         } catch (e: Exception) {
             Log.e(TAG, "Whisper transcription failed", e)
             ""
+        } finally {
+            transcribingSession = null
         }
     }
 
@@ -298,9 +315,12 @@ class WhisperEngine {
         return maxRms
     }
 
+    /** Cancels the current session; a recognition already running for it stops at its next computation step */
     fun cancelSession() {
-        isCancelled.set(true)
-        isRunning.set(false)
+        val session = currentSession ?: return
+        session.cancelled.set(true)
+        session.running.set(false)
+        if (transcribingSession === session) WhisperNative.abort()
     }
 
     private fun normalizeLanguageTag(tag: String?): String? {

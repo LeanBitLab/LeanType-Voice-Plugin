@@ -9,6 +9,7 @@
 #include <android/log.h>
 #include "whisper.h"
 #include "ggml-backend.h"
+#include <atomic>
 #include <dlfcn.h>
 #include <sched.h>
 #include <unistd.h>
@@ -125,6 +126,13 @@ static int clamp_threads(int requested) {
     return std::max(1, std::min(requested, cores));
 }
 
+/**
+ * Set when the running recognition is cancelled: whisper.cpp asks before every computation step and
+ * stops, so a cancelled or overdue recognition does not hold up the next one
+ */
+static std::atomic<bool> g_abort{false};
+static bool abort_requested(void * /* data */) { return g_abort.load(std::memory_order_relaxed); }
+
 static jlong init_impl(JNIEnv *env, jstring model_path) {
     if (model_path == nullptr) {
         LOGE("Model path is null");
@@ -179,6 +187,8 @@ static std::string transcribe_impl(JNIEnv *env, jlong context_ptr, jfloatArray p
     params.print_special = false;
     params.suppress_blank = true;
     params.suppress_nst = true;
+    params.abort_callback = abort_requested;
+    params.abort_callback_user_data = nullptr;
 
     const bool is_multilingual = whisper_is_multilingual(ctx) != 0;
     ScopedUtfChars lang(env, language);
@@ -219,12 +229,13 @@ static std::string transcribe_impl(JNIEnv *env, jlong context_ptr, jfloatArray p
     std::string result;
     const int ret = run_whisper(ctx, params, samples.data, len, result);
     if (ret != 0) {
+        if (g_abort.load()) { LOGI("whisper_full cancelled"); return ""; }
         LOGE("whisper_full failed with code: %d", ret);
         return "";
     }
     // Models not trained for a shorter window (all but the ACFT ones) sometimes repeat a sentence with it:
     // then once more with the full 30 s window
-    if (params.audio_ctx > 0 && has_repeated_words(result)) {
+    if (params.audio_ctx > 0 && !g_abort.load() && has_repeated_words(result)) {
         LOGI("repetition with audio_ctx %d, again with the full window", params.audio_ctx);
         params.audio_ctx = 0;
         std::string again;
@@ -261,6 +272,18 @@ Java_com_leanbitlab_leantype_voice_offline_engine_WhisperNative_free(
         LOGI("Freeing whisper context: %p", ctx);
         whisper_free(ctx);
     }
+}
+
+/** Stops the running recognition at its next computation step */
+JNIEXPORT void JNICALL
+Java_com_leanbitlab_leantype_voice_offline_engine_WhisperNative_abort(JNIEnv * /* env */, jobject /* this */) {
+    g_abort.store(true);
+}
+
+/** Before a recognition starts: an earlier cancel must not stop it */
+JNIEXPORT void JNICALL
+Java_com_leanbitlab_leantype_voice_offline_engine_WhisperNative_resetAbort(JNIEnv * /* env */, jobject /* this */) {
+    g_abort.store(false);
 }
 
 JNIEXPORT jbyteArray JNICALL

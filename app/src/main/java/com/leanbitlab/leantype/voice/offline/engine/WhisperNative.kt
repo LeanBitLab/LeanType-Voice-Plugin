@@ -27,6 +27,10 @@ object WhisperNative {
 
     external fun init(modelPath: String): Long
     external fun free(contextPtr: Long)
+    /** Stops the running recognition at its next computation step */
+    external fun abort()
+    /** Called before a recognition starts, so that an earlier cancel does not stop it */
+    external fun resetAbort()
     /** The recognized text; decoded here because the native side returns plain UTF-8 bytes */
     fun transcribe(
         contextPtr: Long,
