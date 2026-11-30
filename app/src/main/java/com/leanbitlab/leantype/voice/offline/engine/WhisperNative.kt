@@ -27,7 +27,7 @@ object WhisperNative {
 
     external fun init(modelPath: String): Long
     external fun free(contextPtr: Long)
-    /** Stops the running recognition at its next computation step */
+    /** Stops the running recognition after its current encoder pass or decoding step */
     external fun abort()
     /** Called before a recognition starts, so that an earlier cancel does not stop it */
     external fun resetAbort()

@@ -127,8 +127,8 @@ static int clamp_threads(int requested) {
 }
 
 /**
- * Set when the running recognition is cancelled: whisper.cpp asks before every computation step and
- * stops, so a cancelled or overdue recognition does not hold up the next one
+ * Set when the running recognition is cancelled: whisper.cpp checks it after each encoder pass and each
+ * decoding step and stops, so a cancelled or overdue recognition does not hold up the next one
  */
 static std::atomic<bool> g_abort{false};
 static bool abort_requested(void * /* data */) { return g_abort.load(std::memory_order_relaxed); }
@@ -274,7 +274,7 @@ Java_com_leanbitlab_leantype_voice_offline_engine_WhisperNative_free(
     }
 }
 
-/** Stops the running recognition at its next computation step */
+/** Stops the running recognition after its current encoder pass or decoding step */
 JNIEXPORT void JNICALL
 Java_com_leanbitlab_leantype_voice_offline_engine_WhisperNative_abort(JNIEnv * /* env */, jobject /* this */) {
     g_abort.store(true);

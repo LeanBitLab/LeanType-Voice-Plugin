@@ -26,6 +26,8 @@ class WhisperEngine {
     @Volatile private var currentSession: Session? = null
     /** The session whose audio whisper.cpp is computing right now */
     @Volatile private var transcribingSession: Session? = null
+    /** Marking a session as transcribing and aborting it happen under this lock, so a late abort can't hit the next one */
+    private val abortLock = Any()
     private val audioExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "WhisperAudioThread").apply { isDaemon = true }
     }
@@ -221,10 +223,12 @@ class WhisperEngine {
 
         val floatPcm = FloatArray(pcm.size) { pcm[it] / 32768.0f }
         // reset first, then mark the session, then check: a cancel in between is never lost
-        WhisperNative.resetAbort()
-        transcribingSession = session
+        synchronized(abortLock) {
+            WhisperNative.resetAbort()
+            transcribingSession = session
+        }
         if (session.cancelled.get()) {
-            transcribingSession = null
+            synchronized(abortLock) { transcribingSession = null }
             return ""
         }
         return try {
@@ -240,7 +244,7 @@ class WhisperEngine {
             Log.e(TAG, "Whisper transcription failed", e)
             ""
         } finally {
-            transcribingSession = null
+            synchronized(abortLock) { transcribingSession = null }
         }
     }
 
@@ -315,12 +319,17 @@ class WhisperEngine {
         return maxRms
     }
 
-    /** Cancels the current session; a recognition already running for it stops at its next computation step */
+    /**
+     * Cancels the current session. A recognition already running for it stops after the current encoder
+     * pass or decoding step (whisper.cpp checks the abort flag there).
+     */
     fun cancelSession() {
         val session = currentSession ?: return
         session.cancelled.set(true)
         session.running.set(false)
-        if (transcribingSession === session) WhisperNative.abort()
+        synchronized(abortLock) {
+            if (transcribingSession === session) WhisperNative.abort()
+        }
     }
 
     private fun normalizeLanguageTag(tag: String?): String? {

@@ -24,9 +24,6 @@ class ModelManager(
     // How the last import went, for the keyboard: the import call returns at once, the work runs later.
     // Reported in the message of the model state: "[imports=N; importing]" or "[imports=N; last=ok]" or
     // "[imports=N; last=failed: <reason>]"; N counts the finished imports since the plugin started.
-    @Volatile private var importing = false
-    @Volatile private var importsDone = 0
-    @Volatile private var lastImportError: String? = null
 
     private fun importNote(): String = when {
         importing -> " [imports=$importsDone; importing]"
@@ -205,6 +202,11 @@ class ModelManager(
     }
 
     companion object {
+        // per process, not per service instance: the service can be destroyed and created again while an
+        // import still runs
+        @Volatile private var importing = false
+        @Volatile private var importsDone = 0
+        @Volatile private var lastImportError: String? = null
         private const val TAG = "ModelManager"
     }
 }

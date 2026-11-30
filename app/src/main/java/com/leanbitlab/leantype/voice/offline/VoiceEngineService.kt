@@ -24,9 +24,7 @@ class VoiceEngineService : Service() {
     private lateinit var whisperEngine: WhisperEngine
     @Volatile private var isSessionActive = false
 
-    private val modelExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
-        Thread(r, "ModelImportThread").apply { isDaemon = true }
-    }
+    private val modelExecutor get() = importExecutor
 
     private val binder = object : IVoiceEngine.Stub() {
 
@@ -165,6 +163,10 @@ class VoiceEngineService : Service() {
     }
 
     companion object {
+        /** One import at a time per process, also when the service is created again during an import */
+        private val importExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+            Thread(r, "ModelImportThread").apply { isDaemon = true }
+        }
         private const val TAG = "VoiceEngineService"
     }
 }
