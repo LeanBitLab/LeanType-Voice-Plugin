@@ -17,6 +17,7 @@ import com.leanbitlab.leantype.voice.offline.engine.CpuSupport
 import com.leanbitlab.leantype.voice.offline.engine.WhisperEngine
 import com.leanbitlab.leantype.voice.offline.engine.WhisperNative
 import com.leanbitlab.leantype.voice.offline.model.ModelManager
+import com.leanbitlab.leantype.voice.offline.security.CallerCheck
 
 class VoiceEngineService : Service() {
 
@@ -28,9 +29,12 @@ class VoiceEngineService : Service() {
         Thread(r, "ModelImportThread").apply { isDaemon = true }
     }
 
+    private fun enforceHost() = CallerCheck.enforceHost(packageManager)
+
     private val binder = object : IVoiceEngine.Stub() {
 
         override fun getInfo(): VoiceEngineInfo {
+            enforceHost()
             return VoiceEngineInfo(
                 contractVersion = VoiceConstants.VOICE_CONTRACT_VERSION,
                 pluginId = "com.leanbitlab.leantype.voice.offline",
@@ -42,11 +46,13 @@ class VoiceEngineService : Service() {
         }
 
         override fun getModelState(engineType: String?): ModelState {
+            enforceHost()
             val type = engineType ?: VoiceConstants.ENGINE_WHISPER
             return modelManager.getModelState(type)
         }
 
         override fun importModel(request: ModelImportRequest?) {
+            enforceHost()
             if (request != null) {
                 modelExecutor.execute {
                     try {
@@ -59,12 +65,14 @@ class VoiceEngineService : Service() {
         }
 
         override fun unloadModel(engineType: String?) {
+            enforceHost()
             whisperEngine.releaseContext()
         }
 
         override fun deleteModel(engineType: String?) {
+            enforceHost()
             val type = engineType ?: VoiceConstants.ENGINE_WHISPER
-            unloadModel(type)
+            whisperEngine.releaseContext()
             modelManager.deleteModel(type)
         }
 
@@ -73,6 +81,7 @@ class VoiceEngineService : Service() {
             audioInput: ParcelFileDescriptor?,
             callback: IVoiceCallback?
         ) {
+            enforceHost()
             if (audioInput == null || callback == null) return
 
             if (isSessionActive) {
@@ -131,15 +140,18 @@ class VoiceEngineService : Service() {
         }
 
         override fun stopSession() {
+            enforceHost()
             isSessionActive = false
         }
 
         override fun cancelSession() {
+            enforceHost()
             whisperEngine.cancelSession()
             isSessionActive = false
         }
 
         override fun release() {
+            enforceHost()
             whisperEngine.releaseContext()
             isSessionActive = false
         }
