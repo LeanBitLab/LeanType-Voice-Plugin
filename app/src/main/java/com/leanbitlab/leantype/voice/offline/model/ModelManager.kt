@@ -21,9 +21,25 @@ class ModelManager(
     private val modelsDir: File
         get() = File(context.filesDir, "models").apply { if (!exists()) mkdirs() }
 
+    // How the last import went, for the keyboard: the import call returns at once, the work runs later.
+    // Reported in the message of the model state: "[imports=N; importing]" or "[imports=N; last=ok]" or
+    // "[imports=N; last=failed: <reason>]"; N counts the finished imports since the plugin started.
+
+    private fun importNote(): String = when {
+        importing -> " [imports=$importsDone; importing]"
+        importsDone == 0 -> " [imports=0]"
+        lastImportError == null -> " [imports=$importsDone; last=ok]"
+        else -> " [imports=$importsDone; last=failed: $lastImportError]"
+    }
+
     fun getModelState(engineType: String): ModelState {
         if (!isKnownEngine(engineType)) return ModelState(engineType, ModelState.STATE_MISSING, "Unsupported engine")
+        val state = fileModelState(engineType)
+        if (importing) return ModelState(engineType, ModelState.STATE_LOADING, "Importing model" + importNote())
+        return state.copy(message = (state.message ?: "") + importNote())
+    }
 
+    private fun fileModelState(engineType: String): ModelState {
         val targetFile = File(modelsDir, engineType)
         if (!targetFile.exists()) {
             return ModelState(engineType, ModelState.STATE_MISSING, "Model not imported")
@@ -60,10 +76,14 @@ class ModelManager(
         val targetEngine = request.engineType
         if (targetEngine != VoiceConstants.ENGINE_WHISPER) {
             Log.e(TAG, "Unsupported engine type for import: $targetEngine")
+            lastImportError = "unsupported engine"
+            importsDone++
             return false
         }
 
         val tmpFile = File(modelsDir, "${targetEngine}_${System.currentTimeMillis()}.tmp")
+        importing = true
+        var error: String? = "unknown error"
 
         try {
             Log.i(TAG, "Starting Whisper model import, size: ${request.sizeBytes} bytes")
@@ -77,6 +97,7 @@ class ModelManager(
             if (sha256 != null && !verifySha256(tmpFile, sha256)) {
                 Log.e(TAG, "SHA256 verification failed for $targetEngine")
                 tmpFile.delete()
+                error = "checksum does not match"
                 return false
             }
 
@@ -85,6 +106,7 @@ class ModelManager(
 
             if (!validateWhisperModelOnImport(tmpFile)) {
                 Log.e(TAG, "Imported file is not a valid Whisper model")
+                error = if (isWhisperHeaderValid(tmpFile)) "the model could not be loaded" else "not a Whisper model file"
                 tmpFile.delete()
                 return false
             }
@@ -97,11 +119,17 @@ class ModelManager(
                 tmpFile.delete()
             }
             Log.i(TAG, "Whisper model installed successfully: ${finalFile.absolutePath}")
+            error = null
             return true
         } catch (e: Exception) {
             Log.e(TAG, "Failed to import Whisper model", e)
             tmpFile.delete()
+            error = "copying the file failed"
             return false
+        } finally {
+            lastImportError = error
+            importsDone++
+            importing = false
         }
     }
 
@@ -178,6 +206,11 @@ class ModelManager(
     }
 
     companion object {
+        // per process, not per service instance: the service can be destroyed and created again while an
+        // import still runs
+        @Volatile private var importing = false
+        @Volatile private var importsDone = 0
+        @Volatile private var lastImportError: String? = null
         private const val TAG = "ModelManager"
 
         internal fun isKnownEngine(engineType: String): Boolean = engineType == VoiceConstants.ENGINE_WHISPER

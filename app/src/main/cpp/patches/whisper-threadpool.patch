@@ -1,0 +1,84 @@
+diff --git a/src/whisper.cpp b/src/whisper.cpp
+index 0336bf7..8593ec3 100644
+--- a/src/whisper.cpp
++++ b/src/whisper.cpp
+@@ -6,6 +6,12 @@
+ #include "ggml-cpp.h"
+ #include "ggml-alloc.h"
+ #include "ggml-backend.h"
++#include "ggml-cpu.h" // types only: the CPU backend may be loaded at runtime, its functions are looked up
++
++#include <map>
++#include <mutex>
++#include <sched.h>
++#include <unistd.h>
+ 
+ #ifdef WHISPER_USE_COREML
+ #include "coreml/whisper-encoder.h"
+@@ -169,6 +175,54 @@ static bool ggml_graph_compute_helper(
+     return ggml_backend_graph_compute(backend.get(), graph) == GGML_STATUS_SUCCESS;
+ }
+ 
++// LeanType: one thread pool for the CPU backend, kept while the process runs, on the fastest cores.
++// Without it ggml starts and ends threads for every graph, so for every decoded token; on phones the new
++// threads also start on slow cores. Same change in the LeanType offline AI plugin doubled its speed.
++static std::vector<int> whisper_fast_cores(int n) {
++#if defined(__linux__)
++    cpu_set_t allowed;
++    CPU_ZERO(&allowed);
++    // the cores of the process (its main thread), not of this thread: ggml pins the thread that creates a
++    // pool to that pool's cores, so after a pool for 4 threads a pool for 6 would get only those 4 cores
++    if (sched_getaffinity(getpid(), sizeof(allowed), &allowed) != 0) return {};
++    std::vector<std::pair<long, int>> cpus;
++    for (int i = 0; i < CPU_SETSIZE && i < GGML_MAX_N_THREADS; i++) {
++        if (!CPU_ISSET(i, &allowed)) continue;
++        long khz = 0;
++        std::ifstream file("/sys/devices/system/cpu/cpu" + std::to_string(i) + "/cpufreq/cpuinfo_max_freq");
++        file >> khz;
++        if (khz <= 0) return {};
++        cpus.emplace_back(khz, i);
++    }
++    std::stable_sort(cpus.begin(), cpus.end(), [](const auto & a, const auto & b) { return a.first > b.first; });
++    std::vector<int> chosen;
++    for (int i = 0; i < n && i < (int) cpus.size(); i++) chosen.push_back(cpus[i].second);
++    return chosen;
++#else
++    (void) n;
++    return {};
++#endif
++}
++
++// One pool per thread count, never freed: a CPU backend keeps a pointer to the pool it used and pauses it
++// when it gets another one, so freeing it after a change of the thread count would be a use after free.
++// A pool that isn't used sleeps.
++static ggml_threadpool_t whisper_cpu_threadpool(ggml_backend_reg_t reg, int n_threads) {
++    static std::mutex mutex;
++    static std::map<int, ggml_threadpool_t> pools;
++    std::lock_guard<std::mutex> lock(mutex);
++    const auto found = pools.find(n_threads);
++    if (found != pools.end()) return found->second;
++    auto * new_fn = (decltype(ggml_threadpool_new) *) ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_new");
++    if (new_fn == nullptr) return nullptr;
++    ggml_threadpool_params params = ggml_threadpool_params_default(n_threads);
++    for (int core : whisper_fast_cores(n_threads)) params.cpumask[core] = true;
++    params.strict_cpu = false;
++    ggml_threadpool_t pool = new_fn(&params);
++    if (pool != nullptr) pools[n_threads] = pool;
++    return pool;
++}
++
+ static bool ggml_graph_compute_helper(
+       ggml_backend_sched_t   sched,
+         struct ggml_cgraph * graph,
+@@ -183,6 +237,11 @@ static bool ggml_graph_compute_helper(
+         if (fn_set_n_threads) {
+             fn_set_n_threads(backend, n_threads);
+         }
++        if (dev != nullptr && reg != nullptr && ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU) {
++            auto * set_pool_fn = (decltype(ggml_backend_cpu_set_threadpool) *) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cpu_set_threadpool");
++            ggml_threadpool_t pool = set_pool_fn != nullptr ? whisper_cpu_threadpool(reg, n_threads) : nullptr;
++            if (pool != nullptr) set_pool_fn(backend, pool);
++        }
+     }
+ 
+     const bool t = (ggml_backend_sched_graph_compute(sched, graph) == GGML_STATUS_SUCCESS);
