@@ -7,6 +7,7 @@ import com.leanbitlab.leantype.voice.IVoiceCallback
 import com.leanbitlab.leantype.voice.VoiceConstants
 import com.leanbitlab.leantype.voice.VoiceSessionConfig
 import java.io.File
+import java.io.ByteArrayOutputStream
 import java.io.FileInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -79,10 +80,9 @@ class WhisperEngine {
         }
     }
 
-    fun transcribeSync(samples: List<Short>, language: String?): String {
+    fun transcribeSync(samples: ShortArray, language: String?): String {
         if (contextPtr == 0L || samples.isEmpty()) return ""
-        val rawPcm = ShortArray(samples.size) { samples[it] }
-        val pcm = trimLeadingAndTrailingSilence(rawPcm)
+        val pcm = trimLeadingAndTrailingSilence(samples)
         if (pcm.isEmpty()) {
             Log.d(TAG, "transcribeSync: Audio discarded as silence after trimming")
             return ""
@@ -124,44 +124,21 @@ class WhisperEngine {
 
         audioExecutor.execute {
             var inputStream: FileInputStream? = null
-            val utteranceBuffer = ArrayList<Short>()
             var totalReadBytes = 0L
 
             try {
                 Log.i(TAG, "Dispatching callback.onSessionStarted")
                 callback.onSessionStarted()
                 inputStream = FileInputStream(audioInput.fileDescriptor)
-                val byteBuffer = ByteArray(FRAME_SIZE_BYTES)
-                val shortBuffer = ShortArray(FRAME_SIZE_BYTES / 2)
-
-                // Continuous non-blocking read loop: drains entire audio stream from host pipe
-                while (isRunning.get()) {
-                    val bytesRead = inputStream.read(byteBuffer)
-                    if (bytesRead <= 0) {
-                        Log.i(TAG, "EOF reached on audio input stream ($bytesRead). Total read bytes: $totalReadBytes")
-                        break
-                    }
-
-                    totalReadBytes += bytesRead
-                    ByteBuffer.wrap(byteBuffer, 0, bytesRead)
-                        .order(ByteOrder.LITTLE_ENDIAN)
-                        .asShortBuffer()
-                        .get(shortBuffer, 0, bytesRead / 2)
-
-                    // bounded, so an endless stream can't use up the memory
-                    val room = MAX_BUFFERED_SAMPLES - utteranceBuffer.size
-                    for (i in 0 until minOf(bytesRead / 2, room)) {
-                        utteranceBuffer.add(shortBuffer[i])
-                    }
-                }
+                // trimmed in the same expression, so the read buffers can be freed before transcription
+                val utterance = trimLeadingAndTrailingSilence(toSamples(readAudio(inputStream) { totalReadBytes += it }))
 
                 // Process full speech utterance on EOF
-                Log.i(TAG, "Processing utterance on EOF (samples=${utteranceBuffer.size}, isCancelled=${isCancelled.get()})")
-                if (!isCancelled.get() && utteranceBuffer.isNotEmpty()) {
-                    Log.i(TAG, "EOF flush: transcribing ${utteranceBuffer.size} samples (%.2f sec)".format(utteranceBuffer.size / 16000.0))
-                    val text = transcribeAndEmit(utteranceBuffer, language, numThreads, customPrompt, callback)
+                Log.i(TAG, "Processing utterance on EOF (samples=${utterance.size}, isCancelled=${isCancelled.get()})")
+                if (!isCancelled.get() && totalReadBytes > 0) {
+                    Log.i(TAG, "EOF flush: transcribing ${utterance.size} samples (%.2f sec)".format(utterance.size / 16000.0))
+                    val text = transcribeAndEmit(utterance, language, numThreads, customPrompt, callback)
                     Log.i(TAG, "EOF result: '$text'")
-                    utteranceBuffer.clear()
                 } else if (!isCancelled.get()) {
                     Log.i(TAG, "EOF with empty buffer, emitting empty final")
                     try {
@@ -194,17 +171,31 @@ class WhisperEngine {
         }
     }
 
+    /** Drains the host pipe until it closes or the session stops. Raw bytes: boxed samples need far more memory. */
+    private fun readAudio(input: FileInputStream, onRead: (Int) -> Unit): ByteArray {
+        val audio = ByteArrayOutputStream()
+        val byteBuffer = ByteArray(FRAME_SIZE_BYTES)
+        while (isRunning.get()) {
+            val bytesRead = input.read(byteBuffer)
+            if (bytesRead <= 0) {
+                Log.i(TAG, "EOF reached on audio input stream ($bytesRead)")
+                break
+            }
+            onRead(bytesRead)
+            // bounded, so an endless stream can't use up the memory
+            audio.write(byteBuffer, 0, minOf(bytesRead, MAX_BUFFERED_BYTES - audio.size()))
+        }
+        return audio.toByteArray()
+    }
+
     private fun transcribeAndEmit(
-        samples: List<Short>,
+        pcm: ShortArray,
         language: String?,
         threads: Int,
         prompt: String?,
         callback: IVoiceCallback
     ): String {
-        if (isCancelled.get() || contextPtr == 0L || samples.isEmpty()) return ""
-
-        val rawPcm = ShortArray(samples.size) { samples[it] }
-        val pcm = trimLeadingAndTrailingSilence(rawPcm)
+        if (isCancelled.get() || contextPtr == 0L) return ""
 
         if (pcm.isEmpty()) {
             Log.w(TAG, "Peak RMS gate triggered! Audio discarded as silence after trimming")
@@ -319,10 +310,14 @@ class WhisperEngine {
         private const val SAMPLE_RATE = 16000
         private const val FRAME_SIZE_BYTES = 960 // 30ms @ 16kHz 16-bit mono
         private const val SILENCE_RMS = 0.001f // Sensitive peak threshold to reliably detect short words
-        /**
-         * 10 minutes of audio, the keyboard's longest fixed setting; more is not buffered. The buffer holds boxed
-         * samples (about 20 bytes each), so this is already about 200 MB
-         */
-        private const val MAX_BUFFERED_SAMPLES = SAMPLE_RATE * 60 * 10
+        /** 30 minutes of 16-bit audio (about 58 MB), the keyboard's longest fixed setting; more is not buffered */
+        internal const val MAX_BUFFERED_BYTES = SAMPLE_RATE * 2 * 60 * 30
+
+        /** 16-bit little endian PCM to samples; a trailing half sample is dropped */
+        internal fun toSamples(bytes: ByteArray): ShortArray {
+            val samples = ShortArray(bytes.size / 2)
+            ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(samples)
+            return samples
+        }
     }
 }
