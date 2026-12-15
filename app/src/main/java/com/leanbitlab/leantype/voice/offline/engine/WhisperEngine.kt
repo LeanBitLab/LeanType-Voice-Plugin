@@ -19,8 +19,12 @@ class WhisperEngine {
 
     private var contextPtr: Long = 0L
     private var loadedModelPath: String? = null
-    private val isRunning = AtomicBoolean(false)
-    private val isCancelled = AtomicBoolean(false)
+    /** Per session: a finishing old session must not clear the flags of the one that followed it. */
+    private class SessionFlags(running: Boolean) {
+        val running = AtomicBoolean(running)
+        val cancelled = AtomicBoolean(false)
+    }
+    @Volatile private var current = SessionFlags(running = false)
     private val audioExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "WhisperAudioThread").apply { isDaemon = true }
     }
@@ -111,8 +115,8 @@ class WhisperEngine {
             return
         }
 
-        isRunning.set(true)
-        isCancelled.set(false)
+        val flags = SessionFlags(running = true)
+        current = flags
         val language = normalizeLanguageTag(config?.languageTag)
         val numThreads = if (config != null && config.cpuThreads > 0) {
             // not more threads than cores
@@ -131,15 +135,15 @@ class WhisperEngine {
                 callback.onSessionStarted()
                 inputStream = FileInputStream(audioInput.fileDescriptor)
                 // trimmed in the same expression, so the read buffers can be freed before transcription
-                val utterance = trimLeadingAndTrailingSilence(toSamples(readAudio(inputStream) { totalReadBytes += it }))
+                val utterance = trimLeadingAndTrailingSilence(toSamples(readAudio(inputStream, flags) { totalReadBytes += it }))
 
                 // Process full speech utterance on EOF
-                Log.i(TAG, "Processing utterance on EOF (samples=${utterance.size}, isCancelled=${isCancelled.get()})")
-                if (!isCancelled.get() && totalReadBytes > 0) {
+                Log.i(TAG, "Processing utterance on EOF (samples=${utterance.size}, isCancelled=${flags.cancelled.get()})")
+                if (!flags.cancelled.get() && totalReadBytes > 0) {
                     Log.i(TAG, "EOF flush: transcribing ${utterance.size} samples (%.2f sec)".format(utterance.size / 16000.0))
-                    val text = transcribeAndEmit(utterance, language, numThreads, customPrompt, callback)
+                    val text = transcribeAndEmit(flags, utterance, language, numThreads, customPrompt, callback)
                     Log.i(TAG, "EOF result: '$text'")
-                } else if (!isCancelled.get()) {
+                } else if (!flags.cancelled.get()) {
                     Log.i(TAG, "EOF with empty buffer, emitting empty final")
                     try {
                         callback.onFinal("")
@@ -149,14 +153,14 @@ class WhisperEngine {
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Whisper audio loop error", e)
-                if (!isCancelled.get()) {
+                if (!flags.cancelled.get()) {
                     try {
                         callback.onError(VoiceConstants.VOICE_ERROR_AUDIO_START_FAILED, e.message ?: "Audio processing error")
                     } catch (_: Exception) {}
                 }
             } finally {
-                isRunning.set(false)
-                if (!isCancelled.get()) {
+                flags.running.set(false)
+                if (!flags.cancelled.get()) {
                     try {
                         Log.i(TAG, "Emitting onSessionEnded")
                         callback.onSessionEnded()
@@ -166,16 +170,16 @@ class WhisperEngine {
                 }
                 try { inputStream?.close() } catch (_: Exception) {}
                 try { audioInput.close() } catch (_: Exception) {}
-                Log.i(TAG, "Whisper session finished. Total read: $totalReadBytes bytes (cancelled=${isCancelled.get()})")
+                Log.i(TAG, "Whisper session finished. Total read: $totalReadBytes bytes (cancelled=${flags.cancelled.get()})")
             }
         }
     }
 
     /** Drains the host pipe until it closes or the session stops. Raw bytes: boxed samples need far more memory. */
-    private fun readAudio(input: FileInputStream, onRead: (Int) -> Unit): ByteArray {
+    private fun readAudio(input: FileInputStream, flags: SessionFlags, onRead: (Int) -> Unit): ByteArray {
         val audio = ByteArrayOutputStream()
         val byteBuffer = ByteArray(FRAME_SIZE_BYTES)
-        while (isRunning.get()) {
+        while (flags.running.get()) {
             val bytesRead = input.read(byteBuffer)
             if (bytesRead <= 0) {
                 Log.i(TAG, "EOF reached on audio input stream ($bytesRead)")
@@ -189,17 +193,18 @@ class WhisperEngine {
     }
 
     private fun transcribeAndEmit(
+        flags: SessionFlags,
         pcm: ShortArray,
         language: String?,
         threads: Int,
         prompt: String?,
         callback: IVoiceCallback
     ): String {
-        if (isCancelled.get() || contextPtr == 0L) return ""
+        if (flags.cancelled.get() || contextPtr == 0L) return ""
 
         if (pcm.isEmpty()) {
             Log.w(TAG, "Peak RMS gate triggered! Audio discarded as silence after trimming")
-            if (!isCancelled.get()) {
+            if (!flags.cancelled.get()) {
                 try { callback.onFinal("") } catch (_: Exception) {}
             }
             return ""
@@ -210,7 +215,7 @@ class WhisperEngine {
             val rawText = WhisperNative.transcribe(contextPtr, floatPcm, language, threads, prompt)
             Log.i(TAG, "JNI transcribe returned: '$rawText'")
             val finalText = rawText.trim()
-            if (!isCancelled.get()) {
+            if (!flags.cancelled.get()) {
                 Log.i(TAG, "Emitting onFinal: '$finalText'")
                 callback.onFinal(finalText)
             }
@@ -293,8 +298,8 @@ class WhisperEngine {
     }
 
     fun cancelSession() {
-        isCancelled.set(true)
-        isRunning.set(false)
+        current.cancelled.set(true)
+        current.running.set(false)
     }
 
     private fun normalizeLanguageTag(tag: String?): String? {
