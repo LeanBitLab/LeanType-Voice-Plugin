@@ -34,4 +34,7 @@ object WhisperNative {
         threads: Int,
         initialPrompt: String? = null
     ): String
+
+    /** Makes a running [transcribe] return early; it then returns partial text, which the caller must drop */
+    external fun abortTranscribe()
 }

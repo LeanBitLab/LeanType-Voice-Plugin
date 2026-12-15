@@ -300,6 +300,7 @@ class WhisperEngine {
     fun cancelSession() {
         current.cancelled.set(true)
         current.running.set(false)
+        if (WhisperNative.isNativeLoaded()) WhisperNative.abortTranscribe()
     }
 
     private fun normalizeLanguageTag(tag: String?): String? {

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <jni.h>
+#include <atomic>
 #include <string>
 #include <vector>
 #include <android/log.h>
@@ -17,6 +18,9 @@ static void whisper_android_log_callback(enum ggml_log_level level, const char *
     else if (level == GGML_LOG_LEVEL_DEBUG) android_level = ANDROID_LOG_DEBUG;
     __android_log_print(android_level, "WhisperNativeLog", "%s", text);
 }
+
+// set by abortTranscribe() from the cancelling thread, polled by whisper_full while it runs
+static std::atomic<bool> g_abort{false};
 
 extern "C" {
 
@@ -95,6 +99,8 @@ Java_com_leanbitlab_leantype_voice_offline_engine_WhisperNative_transcribe(
     params.print_special = false;
     params.suppress_blank = true;
     params.suppress_nst = true;
+    g_abort.store(false);
+    params.abort_callback = [](void *) { return g_abort.load(); };
 
     const bool is_multilingual = whisper_is_multilingual(ctx) != 0;
     const char *lang_str = nullptr;
@@ -160,6 +166,13 @@ Java_com_leanbitlab_leantype_voice_offline_engine_WhisperNative_transcribe(
     LOGI("whisper_full accumulated result: '%s'", result.c_str());
 
     return env->NewStringUTF(result.c_str());
+}
+
+JNIEXPORT void JNICALL
+Java_com_leanbitlab_leantype_voice_offline_engine_WhisperNative_abortTranscribe(
+        JNIEnv * /* env */,
+        jobject /* this */) {
+    g_abort.store(true);
 }
 
 } // extern "C"
