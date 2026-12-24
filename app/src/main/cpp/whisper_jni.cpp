@@ -131,7 +131,7 @@ Java_com_leanbitlab_leantype_voice_offline_engine_WhisperNative_transcribe(
 
     LOGI("Starting whisper_full: samples=%d (%.2f sec), language=%s, is_multilingual=%d, threads=%d, prompt=%s",
          len, (float)len / 16000.0f, params.language, is_multilingual, params.n_threads,
-         params.initial_prompt ? params.initial_prompt : "<none>");
+         params.initial_prompt ? "yes" : "no");
 
     int ret = whisper_full(ctx, params, samples, len);
 
@@ -163,7 +163,7 @@ Java_com_leanbitlab_leantype_voice_offline_engine_WhisperNative_transcribe(
             }
         }
     }
-    LOGI("whisper_full accumulated result: '%s'", result.c_str());
+    LOGI("whisper_full result: %zu bytes", result.size());
 
     return env->NewStringUTF(result.c_str());
 }
