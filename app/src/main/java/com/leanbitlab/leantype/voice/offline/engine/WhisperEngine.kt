@@ -96,7 +96,7 @@ class WhisperEngine {
         val numThreads = minOf(4, maxOf(1, Runtime.getRuntime().availableProcessors()))
         val lang = normalizeLanguageTag(language)
         return try {
-            val raw = WhisperNative.transcribe(contextPtr, floatPcm, lang, numThreads)
+            val raw = WhisperNative.transcribe(contextPtr, floatPcm, lang, numThreads, null, AudioWindow.FULL)
             raw.trim()
         } catch (e: Exception) {
             Log.e(TAG, "transcribeSync failed", e)
@@ -142,7 +142,7 @@ class WhisperEngine {
                 if (!flags.cancelled.get() && totalReadBytes > 0) {
                     Log.i(TAG, "EOF flush: transcribing ${utterance.size} samples (%.2f sec)".format(utterance.size / 16000.0))
                     val text = transcribeAndEmit(flags, utterance, language, numThreads, customPrompt, callback)
-                    Log.i(TAG, "EOF result: '$text'")
+                    Log.i(TAG, "EOF result: ${text.length} chars")
                 } else if (!flags.cancelled.get()) {
                     Log.i(TAG, "EOF with empty buffer, emitting empty final")
                     try {
@@ -212,11 +212,15 @@ class WhisperEngine {
 
         val floatPcm = FloatArray(pcm.size) { pcm[it] / 32768.0f }
         return try {
-            val rawText = WhisperNative.transcribe(contextPtr, floatPcm, language, threads, prompt)
-            Log.i(TAG, "JNI transcribe returned: '$rawText'")
+            val frames = AudioWindow.framesFor(pcm.size, SAMPLE_RATE, language)
+            val rawText = AudioWindow.recognize(frames, flags.cancelled::get) {
+                Log.i(TAG, "Transcribing with a window of $it frames (0: full)")
+                WhisperNative.transcribe(contextPtr, floatPcm, language, threads, prompt, it)
+            }
+            Log.i(TAG, "JNI transcribe returned ${rawText.length} chars")
             val finalText = rawText.trim()
             if (!flags.cancelled.get()) {
-                Log.i(TAG, "Emitting onFinal: '$finalText'")
+                Log.i(TAG, "Emitting onFinal: ${finalText.length} chars")
                 callback.onFinal(finalText)
             }
             finalText
