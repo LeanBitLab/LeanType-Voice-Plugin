@@ -12,6 +12,7 @@ import java.io.FileInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.Executors
+import java.util.concurrent.FutureTask
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sqrt
 
@@ -104,17 +105,13 @@ class WhisperEngine {
         }
     }
 
+    /** Returns at once: the model is loaded on the audio thread, and the pipe is read meanwhile so no speech is lost. */
     fun startSession(
+        modelFile: File,
         audioInput: ParcelFileDescriptor,
         callback: IVoiceCallback,
         config: VoiceSessionConfig?
     ) {
-        if (contextPtr == 0L) {
-            try { audioInput.close() } catch (_: Exception) {}
-            callback.onError(VoiceConstants.VOICE_ERROR_MODEL_MISSING, "Whisper model not loaded")
-            return
-        }
-
         val flags = SessionFlags(running = true)
         current = flags
         val language = normalizeLanguageTag(config?.languageTag)
@@ -126,16 +123,33 @@ class WhisperEngine {
         }
         val customPrompt = config?.customPrompt?.takeIf { it.isNotBlank() }
 
-        audioExecutor.execute {
-            var inputStream: FileInputStream? = null
-            var totalReadBytes = 0L
-
+        var totalReadBytes = 0L
+        // only the reader closes the pipe: closed elsewhere, its next read could hit the pipe of a later session
+        val audio = FutureTask {
+            val inputStream = FileInputStream(audioInput.fileDescriptor)
             try {
                 Log.i(TAG, "Dispatching callback.onSessionStarted")
                 callback.onSessionStarted()
-                inputStream = FileInputStream(audioInput.fileDescriptor)
                 // trimmed in the same expression, so the read buffers can be freed before transcription
-                val utterance = trimLeadingAndTrailingSilence(toSamples(readAudio(inputStream, flags) { totalReadBytes += it }))
+                trimLeadingAndTrailingSilence(toSamples(readAudio(inputStream, flags) { totalReadBytes += it }))
+            } finally {
+                try { inputStream.close() } catch (_: Exception) {}
+                try { audioInput.close() } catch (_: Exception) {}
+            }
+        }
+        Thread(audio, "WhisperReadThread").apply { isDaemon = true }.start()
+
+        audioExecutor.execute {
+            try {
+                if (flags.cancelled.get()) return@execute
+                if (!loadModel(modelFile)) {
+                    if (!flags.cancelled.get()) {
+                        callback.onError(VoiceConstants.VOICE_ERROR_MODEL_INVALID, "Failed to initialize Whisper model")
+                    }
+                    return@execute
+                }
+                if (flags.cancelled.get()) return@execute
+                val utterance = audio.get()
 
                 // Process full speech utterance on EOF
                 Log.i(TAG, "Processing utterance on EOF (samples=${utterance.size}, isCancelled=${flags.cancelled.get()})")
@@ -168,8 +182,6 @@ class WhisperEngine {
                         Log.w(TAG, "Remote exception during onSessionEnded", e)
                     }
                 }
-                try { inputStream?.close() } catch (_: Exception) {}
-                try { audioInput.close() } catch (_: Exception) {}
                 Log.i(TAG, "Whisper session finished. Total read: $totalReadBytes bytes (cancelled=${flags.cancelled.get()})")
             }
         }
@@ -307,14 +319,6 @@ class WhisperEngine {
         if (WhisperNative.isNativeLoaded()) WhisperNative.abortTranscribe()
     }
 
-    private fun normalizeLanguageTag(tag: String?): String? {
-        if (tag.isNullOrBlank()) return "auto"
-        val trimmed = tag.trim().lowercase()
-        if (trimmed == "auto") return "auto"
-        val code = trimmed.substringBefore('-').trim()
-        return if (code.length == 2 || code.length == 3) code else "auto"
-    }
-
     companion object {
         private const val TAG = "WhisperEngine"
         private const val SAMPLE_RATE = 16000
@@ -322,6 +326,20 @@ class WhisperEngine {
         private const val SILENCE_RMS = 0.001f // Sensitive peak threshold to reliably detect short words
         /** 30 minutes of 16-bit audio (about 58 MB), the keyboard's longest fixed setting; more is not buffered */
         internal const val MAX_BUFFERED_BYTES = SAMPLE_RATE * 2 * 60 * 30
+
+        // g_lang in whisper.cpp
+        private val WHISPER_LANGUAGES = ("en zh de es ru ko fr ja pt tr pl ca nl ar sv it id hi fi vi he uk el ms cs ro " +
+            "da hu ta no th ur hr bg lt la mi ml cy sk te fa lv bn sr az sl kn et mk br eu is hy ne mn bs kk sq sw gl mr " +
+            "pa si km sn yo so af oc ka be tg sd gu am yi lo uz fo ht ps tk nn mt sa lb my bo tl mg as tt haw ln ha ba " +
+            "jw su yue").split(' ').toSet()
+        private val LANGUAGE_ALIASES =
+            mapOf("nb" to "no", "fil" to "tl", "jv" to "jw", "iw" to "he", "in" to "id", "ji" to "yi")
+
+        /** The Whisper code for a language tag, "auto" (detect it) if Whisper does not know the language */
+        internal fun normalizeLanguageTag(tag: String?): String {
+            val code = tag.orEmpty().trim().lowercase().substringBefore('-').trim()
+            return (LANGUAGE_ALIASES[code] ?: code).takeIf { it in WHISPER_LANGUAGES } ?: "auto"
+        }
 
         /** 16-bit little endian PCM to samples; a trailing half sample is dropped */
         internal fun toSamples(bytes: ByteArray): ShortArray {
