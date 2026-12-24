@@ -12,6 +12,8 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.security.MessageDigest
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 class ModelManager(
     private val context: Context,
@@ -24,20 +26,41 @@ class ModelManager(
     fun getModelState(engineType: String): ModelState {
         if (!isKnownEngine(engineType)) return ModelState(engineType, ModelState.STATE_MISSING, "Unsupported engine")
 
+        // read before the pending count, which goes up first: a new number never comes with an old state
+        val imports = importCount.get()
         val targetFile = File(modelsDir, engineType)
-        if (!targetFile.exists()) {
-            return ModelState(engineType, ModelState.STATE_MISSING, "Model not imported")
+        val (state, message) = when {
+            pendingImports.get() > 0 -> ModelState.STATE_LOADING to "Importing model"
+            lastImportFailed -> ModelState.STATE_ERROR to "Model import failed"
+            !targetFile.exists() -> ModelState.STATE_MISSING to "Model not imported"
+            isWhisperHeaderValid(targetFile) -> ModelState.STATE_READY to "Model loaded"
+            else -> ModelState.STATE_ERROR to "Not a valid Whisper ASR model"
         }
+        // the keyboard reads the number to tell the result of its import from the state before it
+        return ModelState(engineType, state, "$message, imports=$imports")
+    }
 
-        return if (engineType == VoiceConstants.ENGINE_WHISPER) {
-            if (isWhisperHeaderValid(targetFile)) {
-                ModelState(engineType, ModelState.STATE_READY, "Model loaded")
-            } else {
-                ModelState(engineType, ModelState.STATE_ERROR, "Not a valid Whisper ASR model")
+    /** Imports in the background, [getModelState] tells the result */
+    fun queueImport(request: ModelImportRequest) {
+        pendingImports.incrementAndGet()
+        lastImportFailed = false
+        importCount.incrementAndGet()
+        modelExecutor.execute {
+            var imported = false
+            try {
+                imported = importModelSafely(request)
+            } catch (e: Exception) {
+                Log.e(TAG, "Background import failed", e)
+            } finally {
+                lastImportFailed = !imported
+                pendingImports.decrementAndGet()
             }
-        } else {
-            ModelState(engineType, ModelState.STATE_MISSING, "Unsupported engine")
         }
+    }
+
+    /** Removes what imports left behind when the process was killed; queued, so never the file of a running one */
+    fun queueStaleImportCleanup() {
+        modelExecutor.execute { deleteStaleImports(modelsDir) }
     }
 
     fun isModelReady(engineType: String): Boolean {
@@ -80,7 +103,7 @@ class ModelManager(
                 return false
             }
 
-            // Release any in-flight context before overwriting model file
+            // frees the memory of the old model for the test load below
             onPreDeleteModel?.invoke(targetEngine)
 
             if (!validateWhisperModelOnImport(tmpFile)) {
@@ -96,6 +119,8 @@ class ModelManager(
                 tmpFile.copyTo(finalFile, overwrite = true)
                 tmpFile.delete()
             }
+            // again: a dictation during the test load has loaded the old model, and the path stays the same
+            onPreDeleteModel?.invoke(targetEngine)
             Log.i(TAG, "Whisper model installed successfully: ${finalFile.absolutePath}")
             return true
         } catch (e: Exception) {
@@ -108,6 +133,7 @@ class ModelManager(
     fun deleteModel(engineType: String): Boolean {
         // the name comes over IPC and becomes a path: anything else, like "..", must not reach the file system
         if (!isKnownEngine(engineType)) return false
+        lastImportFailed = false
         onPreDeleteModel?.invoke(engineType)
         val targetDir = File(modelsDir, engineType)
         return targetDir.deleteRecursively()
@@ -179,6 +205,19 @@ class ModelManager(
 
     companion object {
         private const val TAG = "ModelManager"
+
+        // one per process, as the service may be restarted during an import
+        private val modelExecutor = Executors.newSingleThreadExecutor { r ->
+            Thread(r, "ModelImportThread").apply { isDaemon = true }
+        }
+        private val importCount = AtomicInteger()
+        private val pendingImports = AtomicInteger()
+        @Volatile private var lastImportFailed = false
+
+        internal fun deleteStaleImports(dir: File) {
+            dir.listFiles { file -> file.name.startsWith("${VoiceConstants.ENGINE_WHISPER}_") && file.name.endsWith(".tmp") }
+                ?.forEach { it.delete() }
+        }
 
         internal fun isKnownEngine(engineType: String): Boolean = engineType == VoiceConstants.ENGINE_WHISPER
     }
