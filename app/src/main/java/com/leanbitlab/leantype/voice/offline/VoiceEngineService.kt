@@ -22,12 +22,7 @@ import com.leanbitlab.leantype.voice.offline.security.CallerCheck
 class VoiceEngineService : Service() {
 
     private lateinit var modelManager: ModelManager
-    private lateinit var whisperEngine: WhisperEngine
     @Volatile private var isSessionActive = false
-
-    private val modelExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
-        Thread(r, "ModelImportThread").apply { isDaemon = true }
-    }
 
     private fun enforceHost() = CallerCheck.enforceHost(packageManager)
 
@@ -53,15 +48,7 @@ class VoiceEngineService : Service() {
 
         override fun importModel(request: ModelImportRequest?) {
             enforceHost()
-            if (request != null) {
-                modelExecutor.execute {
-                    try {
-                        modelManager.importModelSafely(request)
-                    } catch (e: Exception) {
-                        Log.e("VoiceEngineService", "Background import failed", e)
-                    }
-                }
-            }
+            if (request != null) modelManager.queueImport(request)
         }
 
         override fun unloadModel(engineType: String?) {
@@ -129,14 +116,8 @@ class VoiceEngineService : Service() {
                 return
             }
 
-            if (!whisperEngine.loadModel(whisperModelFile)) {
-                try { audioInput.close() } catch (_: Exception) {}
-                callback.onError(VoiceConstants.VOICE_ERROR_MODEL_INVALID, "Failed to initialize Whisper model")
-                return
-            }
-
             isSessionActive = true
-            whisperEngine.startSession(audioInput, wrappedCallback, config)
+            whisperEngine.startSession(whisperModelFile, audioInput, wrappedCallback, config)
         }
 
         override fun stopSession() {
@@ -159,12 +140,12 @@ class VoiceEngineService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        whisperEngine = WhisperEngine()
         modelManager = ModelManager(applicationContext) { engineType ->
             if (engineType == VoiceConstants.ENGINE_WHISPER) {
                 whisperEngine.releaseContext()
             }
         }
+        modelManager.queueStaleImportCleanup()
     }
 
     override fun onBind(intent: Intent?): IBinder {
@@ -178,5 +159,7 @@ class VoiceEngineService : Service() {
 
     companion object {
         private const val TAG = "VoiceEngineService"
+        // one per process: a restarted service must not load the model a second time while the first load still runs
+        private val whisperEngine = WhisperEngine()
     }
 }

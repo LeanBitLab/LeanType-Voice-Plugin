@@ -74,7 +74,8 @@ Java_com_leanbitlab_leantype_voice_offline_engine_WhisperNative_transcribe(
         jfloatArray pcm_data,
         jstring language,
         jint threads,
-        jstring initial_prompt) {
+        jstring initial_prompt,
+        jint audio_frames) {
     if (context_ptr == 0 || pcm_data == nullptr) {
         return env->NewStringUTF("");
     }
@@ -99,6 +100,8 @@ Java_com_leanbitlab_leantype_voice_offline_engine_WhisperNative_transcribe(
     params.print_special = false;
     params.suppress_blank = true;
     params.suppress_nst = true;
+    // 0 is the full window; whisper_full refuses more frames than the model has
+    if (audio_frames > 0 && audio_frames < whisper_n_audio_ctx(ctx)) params.audio_ctx = audio_frames;
     g_abort.store(false);
     params.abort_callback = [](void *) { return g_abort.load(); };
 
@@ -129,9 +132,10 @@ Java_com_leanbitlab_leantype_voice_offline_engine_WhisperNative_transcribe(
         params.detect_language = false;
     }
 
+    // never the prompt or the text: they are what the user wrote or said
     LOGI("Starting whisper_full: samples=%d (%.2f sec), language=%s, is_multilingual=%d, threads=%d, prompt=%s",
          len, (float)len / 16000.0f, params.language, is_multilingual, params.n_threads,
-         params.initial_prompt ? params.initial_prompt : "<none>");
+         params.initial_prompt ? "yes" : "no");
 
     int ret = whisper_full(ctx, params, samples, len);
 
@@ -163,7 +167,7 @@ Java_com_leanbitlab_leantype_voice_offline_engine_WhisperNative_transcribe(
             }
         }
     }
-    LOGI("whisper_full accumulated result: '%s'", result.c_str());
+    LOGI("whisper_full result: %zu bytes", result.size());
 
     return env->NewStringUTF(result.c_str());
 }
