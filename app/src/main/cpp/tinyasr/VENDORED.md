@@ -6,3 +6,4 @@ Copied instead of a submodule, as that repository also holds more than 1 GB of m
 
 `app/src/main/assets/silero_vad.onnx` (Silero VAD, MIT) comes from the `models` folder of the same commit; TinyASR
 needs it to find speech and does not work without it.
+It is cut down to the 16 kHz weights, the only ones TinyASR reads, with `tools/trim_silero_vad.py` (2.2 MB to 1.2 MB, weights unchanged).

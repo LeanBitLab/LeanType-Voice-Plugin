@@ -29,15 +29,15 @@ android {
         applicationId = "com.leanbitlab.leantype.voice.offline"
         minSdk = 21
         targetSdk = 35
-        versionCode = 110
-        versionName = "1.1.0"
+        versionCode = 111
+        versionName = "1.1.1"
 
         // true if the arm64 library of this build needs ARMv8.2 dot-product and FP16 (see CMakeLists.txt)
         buildConfigField("boolean", "ARM64_NEEDS_ARMV82", (!compatCpu).toString())
 
         externalNativeBuild {
             cmake {
-                arguments("-DCMAKE_BUILD_TYPE=Release", "-DWHISPER_NO_OPENMP=ON", "-DVOICE_COMPAT_CPU=${if (compatCpu) "ON" else "OFF"}")
+                arguments("-DCMAKE_BUILD_TYPE=Release", "-DVOICE_COMPAT_CPU=${if (compatCpu) "ON" else "OFF"}")
                 cFlags("-O3", "-DNDEBUG")
                 cppFlags("-O3", "-DNDEBUG")
             }
