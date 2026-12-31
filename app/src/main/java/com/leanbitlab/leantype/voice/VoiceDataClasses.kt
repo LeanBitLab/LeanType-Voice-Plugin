@@ -53,7 +53,8 @@ data class VoiceSessionConfig(
 ) : Parcelable
 
 object VoiceConstants {
-    const val VOICE_CONTRACT_VERSION = 1
+    /** 2: a TinyASR model can be imported under its own name (like "tinyasr-bn"), next to the "whisper" one */
+    const val VOICE_CONTRACT_VERSION = 2
 
     const val ENGINE_VOSK = "vosk"
     const val ENGINE_WHISPER = "whisper"
