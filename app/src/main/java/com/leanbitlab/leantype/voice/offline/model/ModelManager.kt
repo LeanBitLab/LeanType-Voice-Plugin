@@ -14,6 +14,9 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.GZIPInputStream
@@ -29,12 +32,12 @@ class ModelManager(
     fun getModelState(engineType: String): ModelState {
         if (!isKnownEngine(engineType)) return ModelState(engineType, ModelState.STATE_MISSING, "Unsupported engine")
 
-        // read before the pending count, which goes up first: a new number never comes with an old state
+        // read before the pending imports, which are added first: a new number never comes with an old state
         val imports = importCount.get()
         val targetFile = File(modelsDir, engineType)
         val (state, message) = when {
-            pendingImports.get() > 0 -> ModelState.STATE_LOADING to "Importing model"
-            lastImportFailed -> ModelState.STATE_ERROR to "Model import failed"
+            engineType in pendingImports -> ModelState.STATE_LOADING to "Importing model"
+            engineType in failedImports -> ModelState.STATE_ERROR to "Model import failed"
             !targetFile.exists() -> ModelState.STATE_MISSING to "Model not imported"
             isHeaderValid(targetFile) -> ModelState.STATE_READY to "Model loaded"
             else -> ModelState.STATE_ERROR to "Not a valid voice model"
@@ -45,8 +48,9 @@ class ModelManager(
 
     /** Imports in the background, [getModelState] tells the result */
     fun queueImport(request: ModelImportRequest) {
-        pendingImports.incrementAndGet()
-        lastImportFailed = false
+        val engineType = request.engineType
+        pendingImports.add(engineType)
+        failedImports.remove(engineType)
         importCount.incrementAndGet()
         modelExecutor.execute {
             var imported = false
@@ -55,8 +59,8 @@ class ModelManager(
             } catch (e: Exception) {
                 Log.e(TAG, "Background import failed", e)
             } finally {
-                lastImportFailed = !imported
-                pendingImports.decrementAndGet()
+                if (!imported) failedImports.add(engineType)
+                pendingImports.remove(engineType) // one of them, there may be more
             }
         }
     }
@@ -71,12 +75,23 @@ class ModelManager(
         val targetFile = File(modelsDir, engineType)
         if (!targetFile.exists()) return false
 
-        return if (engineType == VoiceConstants.ENGINE_WHISPER) {
-            isHeaderValid(targetFile)
-        } else {
-            false
-        }
+        return isHeaderValid(targetFile)
     }
+
+    /** The languages of the models that have their own name, by model */
+    private fun installedPacks(): Map<String, List<String>> =
+        modelsDir.list().orEmpty().filter { it.startsWith(PACK_PREFIX) && isModelReady(it) }.sorted().associateWith(::packLanguages)
+
+    /** The model to use for [languageTag]: one that is made for the language, else the main one. Null if there is none. */
+    fun modelFor(languageTag: String?): File? {
+        val name = choosePack(languageTag, installedPacks())
+            ?: VoiceConstants.ENGINE_WHISPER.takeIf { isModelReady(it) }
+            ?: return null
+        return getModelDir(name)
+    }
+
+    /** All languages of the models that have their own name */
+    fun packLanguages(): List<String> = installedPacks().values.flatten().distinct()
 
     fun getModelDir(engineType: String): File {
         return File(modelsDir, engineType)
@@ -84,7 +99,7 @@ class ModelManager(
 
     fun importModelSafely(request: ModelImportRequest): Boolean {
         val targetEngine = request.engineType
-        if (targetEngine != VoiceConstants.ENGINE_WHISPER) {
+        if (!isKnownEngine(targetEngine)) {
             Log.e(TAG, "Unsupported engine type for import: $targetEngine")
             return false
         }
@@ -92,7 +107,7 @@ class ModelManager(
         val tmpFile = File(modelsDir, "${targetEngine}_${System.currentTimeMillis()}.tmp")
 
         try {
-            Log.i(TAG, "Starting Whisper model import, size: ${request.sizeBytes} bytes")
+            Log.i(TAG, "Starting model import, size: ${request.sizeBytes} bytes")
             ParcelFileDescriptor.AutoCloseInputStream(request.file).use { input ->
                 FileOutputStream(tmpFile).use { output ->
                     input.copyTo(output)
@@ -112,7 +127,7 @@ class ModelManager(
             // frees the memory of the old model for the test load below
             onPreDeleteModel?.invoke(targetEngine)
 
-            if (!validateModelOnImport(tmpFile)) {
+            if (targetEngine != VoiceConstants.ENGINE_WHISPER && !TinyAsrNative.isModel(tmpFile) || !validateModelOnImport(tmpFile)) {
                 Log.e(TAG, "Imported file is not a valid voice model")
                 tmpFile.delete()
                 return false
@@ -127,10 +142,10 @@ class ModelManager(
             }
             // again: a dictation during the test load has loaded the old model, and the path stays the same
             onPreDeleteModel?.invoke(targetEngine)
-            Log.i(TAG, "Whisper model installed successfully: ${finalFile.absolutePath}")
+            Log.i(TAG, "Model installed successfully: ${finalFile.absolutePath}")
             return true
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to import Whisper model", e)
+            Log.e(TAG, "Failed to import model", e)
             tmpFile.delete()
             return false
         }
@@ -139,11 +154,13 @@ class ModelManager(
     fun deleteModel(engineType: String): Boolean {
         // the name comes over IPC and becomes a path: anything else, like "..", must not reach the file system
         if (!isKnownEngine(engineType)) return false
-        lastImportFailed = false
+        failedImports.remove(engineType)
         onPreDeleteModel?.invoke(engineType)
-        File(modelsDir, TinyAsrNative.VAD_FILE).delete()
-        val targetDir = File(modelsDir, engineType)
-        return targetDir.deleteRecursively()
+        val deleted = File(modelsDir, engineType).deleteRecursively()
+        // shared by all TinyASR models
+        if (modelsDir.listFiles().orEmpty().none { isKnownEngine(it.name) && TinyAsrNative.isModel(it) })
+            File(modelsDir, TinyAsrNative.VAD_FILE).delete()
+        return deleted
     }
 
     private fun isHeaderValid(file: File): Boolean {
@@ -225,11 +242,13 @@ class ModelManager(
             Thread(r, "ModelImportThread").apply { isDaemon = true }
         }
         private val importCount = AtomicInteger()
-        private val pendingImports = AtomicInteger()
-        @Volatile private var lastImportFailed = false
+        private val pendingImports = ConcurrentLinkedQueue<String>()
+        private val failedImports = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>()) // newKeySet needs Android 7
+        private const val PACK_PREFIX = "tinyasr-"
+        private val packName = Regex("tinyasr(-[a-z]{2,3})+")
 
         internal fun deleteStaleImports(dir: File) {
-            dir.listFiles { file -> file.name.startsWith("${VoiceConstants.ENGINE_WHISPER}_") && file.name.endsWith(".tmp") }
+            dir.listFiles { file -> file.name.endsWith(".tmp") && isKnownEngine(file.name.substringBefore('_')) }
                 ?.forEach { it.delete() }
         }
 
@@ -248,6 +267,14 @@ class ModelManager(
             }
         }
 
-        internal fun isKnownEngine(engineType: String): Boolean = engineType == VoiceConstants.ENGINE_WHISPER
+        internal fun isKnownEngine(engineType: String): Boolean = engineType == VoiceConstants.ENGINE_WHISPER || packName.matches(engineType)
+
+        internal fun packLanguages(name: String): List<String> = name.removePrefix(PACK_PREFIX).split('-')
+
+        /** The one of [packs] that has the language and the fewest others, null if none has it or it is to be detected */
+        internal fun choosePack(languageTag: String?, packs: Map<String, List<String>>): String? {
+            if (languageTag.isNullOrBlank() || languageTag.equals("auto", true)) return null
+            return packs.filterValues { TinyAsrNative.matchLanguage(languageTag, it) != null }.minByOrNull { it.value.size }?.key
+        }
     }
 }

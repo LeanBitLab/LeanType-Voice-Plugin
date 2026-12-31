@@ -109,15 +109,17 @@ class VoiceEngineService : Service() {
                 return
             }
 
-            val whisperModelFile = modelManager.getModelDir(VoiceConstants.ENGINE_WHISPER)
-            if (!modelManager.isModelReady(VoiceConstants.ENGINE_WHISPER)) {
+            val modelFile = modelManager.modelFor(config?.languageTag)
+            if (modelFile == null) {
                 try { audioInput.close() } catch (_: Exception) {}
-                callback.onError(VoiceConstants.VOICE_ERROR_MODEL_MISSING, "Voice model not ready")
+                val languages = modelManager.packLanguages()
+                if (languages.isEmpty()) callback.onError(VoiceConstants.VOICE_ERROR_MODEL_MISSING, "Voice model not ready")
+                else callback.onError(VoiceConstants.VOICE_ERROR_MODEL_INVALID, WhisperEngine.unsupportedLanguageMessage(languages))
                 return
             }
 
             isSessionActive = true
-            whisperEngine.startSession(whisperModelFile, audioInput, wrappedCallback, config)
+            whisperEngine.startSession(modelFile, audioInput, wrappedCallback, config)
         }
 
         override fun stopSession() {
@@ -140,11 +142,7 @@ class VoiceEngineService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        modelManager = ModelManager(applicationContext) { engineType ->
-            if (engineType == VoiceConstants.ENGINE_WHISPER) {
-                whisperEngine.releaseContext()
-            }
-        }
+        modelManager = ModelManager(applicationContext) { whisperEngine.releaseContext() }
         modelManager.queueStaleImportCleanup()
     }
 

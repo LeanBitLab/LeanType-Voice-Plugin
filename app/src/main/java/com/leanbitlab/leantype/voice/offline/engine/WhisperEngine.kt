@@ -60,7 +60,7 @@ class WhisperEngine {
                 contextPtr = ptr
                 isTinyAsr = tinyAsr
                 loadedModelPath = modelFile.absolutePath
-                Log.i(TAG, "Model loaded successfully (TinyASR: $tinyAsr)")
+                Log.i(TAG, "Model loaded successfully (${modelFile.name}, TinyASR: $tinyAsr)")
                 true
             } else {
                 Log.e(TAG, "Native init returned 0 for: ${modelFile.absolutePath}")
