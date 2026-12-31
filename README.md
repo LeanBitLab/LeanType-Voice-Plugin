@@ -46,7 +46,7 @@ This plugin provides fast, on-device offline speech-to-text capabilities using [
 
 [TinyASR](https://github.com/dkaraush/tinyasr) models are 30 to 40 MB each and know one to six languages. In our test with 160 recordings (English, German, French, Spanish) they made fewer errors than Whisper Base and were about 2 to 3 times faster on a mid-range phone. LeanType lists the ones for your keyboard languages first.
 
-They don't detect the language: with **Auto-detect**, LeanType uses the keyboard language. For a language that no TinyASR model has, use Whisper. All packs are listed in the [Voice Models Catalog](docs/MODELS.md).
+They don't detect the language: with **Auto-detect**, LeanType uses the keyboard language. For a language that no TinyASR model has, use Whisper. All packs are listed in the [Voice Models Catalog](docs/MODELS.md). With voice plugin v1.1.1+ and LeanType v4.4.7-beta5+ you can install several packs: dictation uses the one that has the keyboard language.
 
 ### Whisper Models
 

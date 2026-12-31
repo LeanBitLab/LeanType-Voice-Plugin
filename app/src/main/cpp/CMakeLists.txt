@@ -15,7 +15,10 @@ set(CMAKE_CXX_FLAGS_RELEASE "-O3 -DNDEBUG")
 
 set(WHISPER_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(WHISPER_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(WHISPER_NO_OPENMP ON CACHE BOOL "" FORCE)
+# One library with only the code it uses, instead of six shared ones, and ggml's own threads instead of libomp.so
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
+add_compile_options(-ffunction-sections -fdata-sections)
 
 # The fast arm64 build uses ARMv8.2 dot-product and FP16 instructions, which CPUs before about 2018 (Cortex-A53,
 # A57, A72, A73) do not have. The compat build leaves the architecture at the NDK default (ARMv8-a with NEON).
@@ -37,6 +40,8 @@ target_link_libraries(whisper_jni
     whisper
     log
 )
+# max-page-size: devices with 16 KB memory pages cannot load a library aligned to 4 KB
+target_link_options(whisper_jni PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL -Wl,-z,max-page-size=16384)
 
 # TinyASR (Rust, see tinyasr/VENDORED.md). rustup's cargo first: a distribution's Rust may be too old and has no Android targets
 find_program(CARGO cargo HINTS $ENV{HOME}/.cargo/bin NO_CMAKE_FIND_ROOT_PATH REQUIRED)
