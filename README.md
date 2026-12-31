@@ -3,16 +3,16 @@
 Offline voice input plugin for [LeanType Keyboard](https://github.com/LeanBitLab/LeanType).
 
 ## Overview
-This plugin provides fast, on-device offline speech-to-text capabilities using [whisper.cpp](https://github.com/ggerganov/whisper.cpp) for the LeanType Keyboard via an IPC AIDL contract (`IVoiceEngine`).
+This plugin provides fast, on-device offline speech-to-text capabilities using [TinyASR](https://github.com/dkaraush/tinyasr) and [whisper.cpp](https://github.com/ggerganov/whisper.cpp) for the LeanType Keyboard via an IPC AIDL contract (`IVoiceEngine`).
 
 ## Architecture
-- **Engine**: Whisper.cpp with ARM64 NEON optimizations & JNI bridge
+- **Engines**: TinyASR (Rust) and whisper.cpp with ARM64 NEON optimizations, behind one JNI bridge. The imported model decides which one runs
 - **AIDL Interface**: `com.leanbitlab.leantype.voice.IVoiceEngine`
 - **Service Action**: `com.leanbitlab.leantype.voice.offline.ENGINE`
 
 ## ✨ Features
 
-- **🎙️ 100% On-Device Speech Recognition**: Fast, private speech-to-text powered by `whisper.cpp` with ARM NEON acceleration.
+- **🎙️ 100% On-Device Speech Recognition**: Fast, private speech-to-text powered by TinyASR and `whisper.cpp` with ARM NEON acceleration.
 - **🌍 99+ Languages Supported**: Multi-lingual transcription with auto-detection and language-specific Whisper models.
 - **🛡️ Complete Privacy & Zero Internet**: Speech audio never leaves your device. Operates 100% offline.
 - **⚡ Real-Time Audio Visualizer**: Live waveform visualization, silence threshold sliders, and background keep-alive.
@@ -35,14 +35,20 @@ This plugin provides fast, on-device offline speech-to-text capabilities using [
 2. **Install the APK on your Android device** (Unlike dynamic plugin libraries, the Voice Plugin runs as an IPC AIDL service and is installed as an app).
 3. Grant **Microphone permission** when prompted (or in Android Settings → Apps → LeanType Voice Plugin → Permissions).
 
-### 2. Download Whisper Models in LeanType
+### 2. Download Voice Models in LeanType
 1. Open LeanType keyboard settings.
 2. Navigate to **Settings → Plugins → Voice Input**.
-3. Tap **Whisper Models**:
+3. Tap **Manage & Download Models**:
    - **Online Flavors (`Standard` / `Standard Full`)**: Download models directly inside the app with 1 tap.
-   - **Offline Flavors (`Offline` / `Offline Lite`)**: Download `.bin` models in your browser, then tap **Import** on **Custom GGML Model** and select the file from device storage.
+   - **Offline Flavors (`Offline` / `Offline Lite`)**: Download a model in your browser (TinyASR `.tzf.gz` or Whisper `.bin`), then tap **Import** on **Custom Model** and select the file from device storage.
 
-### 3. Whisper Speech Models
+### 3. TinyASR Models (LeanType v4.4.7-beta4+)
+
+[TinyASR](https://github.com/dkaraush/tinyasr) models are 30 to 40 MB each and know one to six languages. In our test with 160 recordings (English, German, French, Spanish) they made fewer errors than Whisper Base and were about 2 to 3 times faster on a mid-range phone. LeanType lists the ones for your keyboard languages first.
+
+They don't detect the language: with **Auto-detect**, LeanType uses the keyboard language. For a language that no TinyASR model has, use Whisper. All packs are listed in the [Voice Models Catalog](docs/MODELS.md).
+
+### Whisper Models
 
 LeanType provides official, optimized Whisper speech models with verifiable build provenance and quantization via [leantype-whisper-models](https://github.com/LeanBitLab/leantype-whisper-models). Third-party GGML models, including FUTO ACFT (Audio-Context Fine-Tuned) models, are also supported.
 
@@ -74,21 +80,23 @@ These options are in **Settings → Plugins → Voice Input** in LeanType:
 - **Transcribe while speaking** *(LeanType v4.3.3+, off by default)*: Transcribes each part of a long dictation at every pause in speech, so less is left to process when you stop. Silence at the end of each part is cut before it is transcribed, which avoids invented trailing words. If the text field changes while you dictate, the rest is not inserted and a message is shown.
 - **Keep screen on**: Prevents the screen timeout while voice typing is active.
 - **Keep model in memory**: Keeps the model loaded for a chosen time (1, 5 or 15 minutes, or always) to avoid the reload delay, or unloads it right after the session.
-- **Language**: Follow the keyboard language, auto-detect, or pick one of the supported Whisper languages.
+- **Language**: Follow the keyboard language, auto-detect (Whisper only), or pick a language that your model supports.
 
 ### 6. Battery & Background Behavior
 The plugin is an on-demand service. LeanType connects to it when you start voice typing or import a model and releases it again when voice typing is idle or when the screen turns off, so it does not keep running in the background. If the plugin is busy (for example while copying a model), the release is retried later instead of being skipped.
 
 ### 7. Troubleshooting
 - **"Voice plugin is not installed"**: Install the plugin APK from the [releases](https://github.com/LeanBitLab/LeanType-Voice-Plugin/releases/latest) page.
-- **"Failed to import model into voice plugin"**: Update the plugin to the latest release and import the `.bin` file again.
+- **"Failed to import model into voice plugin"**: Update the plugin to the latest release and import the model file again.
 - **"This device's CPU lacks the ARMv8.2 dot-product and FP16 instructions"**: Install `voice_plugin-arm64-v8a-compat.apk` from the releases page over the current plugin.
 - **No text or only a part of it**: Choose a larger model, check the microphone permission of the plugin, and try a longer **Silence Timeout**.
 
 ---
 
 ## 🏗️ Building From Source
+The TinyASR library needs [Rust](https://rustup.rs) with the Android targets:
 ```bash
+rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
 ./gradlew assembleDebug
 ```
 The compat arm64 APK is built with `./gradlew :app:assembleRelease -PcompatCpu=true` (output in `app/build-compat`). It differs only in the compiler architecture of the native code.
@@ -96,7 +104,7 @@ The compat arm64 APK is built with `./gradlew :app:assembleRelease -PcompatCpu=t
 Debug builds use the package `com.leanbitlab.leantype.voice.offline.debug`, so they can be installed next to the release plugin. LeanType debug builds connect to the debug plugin when it is installed.
 
 ## License
-Licensed under the [GNU General Public License v3.0](LICENSE).
+Licensed under the [GNU General Public License v3.0](LICENSE). It contains [TinyASR](https://github.com/dkaraush/tinyasr) (Apache-2.0), [Silero VAD](https://github.com/snakers4/silero-vad) (MIT) and [whisper.cpp](https://github.com/ggerganov/whisper.cpp) (MIT).
 
 ## 💖 Support the Development
 

@@ -7,13 +7,16 @@ import android.util.Log
 import com.leanbitlab.leantype.voice.ModelImportRequest
 import com.leanbitlab.leantype.voice.ModelState
 import com.leanbitlab.leantype.voice.VoiceConstants
+import com.leanbitlab.leantype.voice.offline.engine.TinyAsrNative
 import com.leanbitlab.leantype.voice.offline.engine.WhisperNative
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.zip.GZIPInputStream
 
 class ModelManager(
     private val context: Context,
@@ -33,8 +36,8 @@ class ModelManager(
             pendingImports.get() > 0 -> ModelState.STATE_LOADING to "Importing model"
             lastImportFailed -> ModelState.STATE_ERROR to "Model import failed"
             !targetFile.exists() -> ModelState.STATE_MISSING to "Model not imported"
-            isWhisperHeaderValid(targetFile) -> ModelState.STATE_READY to "Model loaded"
-            else -> ModelState.STATE_ERROR to "Not a valid Whisper ASR model"
+            isHeaderValid(targetFile) -> ModelState.STATE_READY to "Model loaded"
+            else -> ModelState.STATE_ERROR to "Not a valid voice model"
         }
         // the keyboard reads the number to tell the result of its import from the state before it
         return ModelState(engineType, state, "$message, imports=$imports")
@@ -69,7 +72,7 @@ class ModelManager(
         if (!targetFile.exists()) return false
 
         return if (engineType == VoiceConstants.ENGINE_WHISPER) {
-            isWhisperHeaderValid(targetFile)
+            isHeaderValid(targetFile)
         } else {
             false
         }
@@ -103,11 +106,14 @@ class ModelManager(
                 return false
             }
 
+            // TinyASR models are offered as .gz
+            unpackIfGzip(tmpFile)
+
             // frees the memory of the old model for the test load below
             onPreDeleteModel?.invoke(targetEngine)
 
-            if (!validateWhisperModelOnImport(tmpFile)) {
-                Log.e(TAG, "Imported file is not a valid Whisper model")
+            if (!validateModelOnImport(tmpFile)) {
+                Log.e(TAG, "Imported file is not a valid voice model")
                 tmpFile.delete()
                 return false
             }
@@ -135,11 +141,12 @@ class ModelManager(
         if (!isKnownEngine(engineType)) return false
         lastImportFailed = false
         onPreDeleteModel?.invoke(engineType)
+        File(modelsDir, TinyAsrNative.VAD_FILE).delete()
         val targetDir = File(modelsDir, engineType)
         return targetDir.deleteRecursively()
     }
 
-    private fun isWhisperHeaderValid(file: File): Boolean {
+    private fun isHeaderValid(file: File): Boolean {
         if (!file.exists() || file.length() < 1024) return false
 
         // Fast magic header check (no JNI, no full model load)
@@ -152,7 +159,7 @@ class ModelManager(
                         header[2] == 0x55.toByte() && header[3] == 0x46.toByte()
                 val magic = String(header, Charsets.US_ASCII)
                 val isGgml = magic == "ggml" || magic == "lmgg" || magic == "ggmf" || file.name.startsWith("ggml-")
-                isGguf || isGgml
+                isGguf || isGgml || magic.startsWith("TZF")
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error checking whisper file header", e)
@@ -160,8 +167,8 @@ class ModelManager(
         }
     }
 
-    private fun validateWhisperModelOnImport(file: File): Boolean {
-        if (!isWhisperHeaderValid(file)) {
+    private fun validateModelOnImport(file: File): Boolean {
+        if (!isHeaderValid(file)) {
             Log.w(TAG, "File header validation failed for: ${file.name}")
             return false
         }
@@ -169,20 +176,27 @@ class ModelManager(
         // Run full native test load once upon import
         if (WhisperNative.isNativeLoaded()) {
             return try {
-                val ptr = WhisperNative.init(file.absolutePath)
+                val tinyAsr = TinyAsrNative.isModel(file)
+                val ptr = if (tinyAsr) TinyAsrNative.init(file.absolutePath, writeVadModel().absolutePath)
+                    else WhisperNative.init(file.absolutePath)
                 if (ptr != 0L) {
-                    WhisperNative.free(ptr)
+                    if (tinyAsr) TinyAsrNative.free(ptr) else WhisperNative.free(ptr)
                     true
                 } else {
-                    Log.w(TAG, "WhisperNative.init test load failed for: ${file.name}")
+                    Log.w(TAG, "Test load failed for: ${file.name}")
                     false
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "Exception during WhisperNative import validation", e)
+                Log.e(TAG, "Exception during import validation", e)
                 false
             }
         }
         return true
+    }
+
+    /** TinyASR reads it from a file, next to its own model */
+    private fun writeVadModel(): File = File(modelsDir, TinyAsrNative.VAD_FILE).also { file ->
+        context.assets.open(TinyAsrNative.VAD_FILE).use { input -> file.outputStream().use { input.copyTo(it) } }
     }
 
     private fun verifySha256(file: File, expectedHash: String): Boolean {
@@ -217,6 +231,21 @@ class ModelManager(
         internal fun deleteStaleImports(dir: File) {
             dir.listFiles { file -> file.name.startsWith("${VoiceConstants.ENGINE_WHISPER}_") && file.name.endsWith(".tmp") }
                 ?.forEach { it.delete() }
+        }
+
+        /** Replaces a gzip file by its content; anything else stays as it is */
+        internal fun unpackIfGzip(file: File) {
+            val header = ByteArray(2)
+            val isGzip = file.inputStream().use { it.read(header) } == 2 && header[0] == 0x1f.toByte() && header[1] == 0x8b.toByte()
+            if (!isGzip) return
+            // a name that deleteStaleImports finds
+            val unpacked = File(file.parentFile, "${file.name.removeSuffix(".tmp")}_unpacked.tmp")
+            try {
+                GZIPInputStream(file.inputStream()).use { input -> unpacked.outputStream().use { input.copyTo(it) } }
+                if (!file.delete() || !unpacked.renameTo(file)) throw IOException("Could not replace the packed file")
+            } finally {
+                unpacked.delete()
+            }
         }
 
         internal fun isKnownEngine(engineType: String): Boolean = engineType == VoiceConstants.ENGINE_WHISPER

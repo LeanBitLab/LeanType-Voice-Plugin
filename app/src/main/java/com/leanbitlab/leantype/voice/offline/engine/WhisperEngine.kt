@@ -11,14 +11,18 @@ import java.io.ByteArrayOutputStream
 import java.io.FileInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.FutureTask
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sqrt
 
+/** Runs the installed model: Whisper, or TinyASR if the file is a model of that */
 class WhisperEngine {
 
     private var contextPtr: Long = 0L
+    /** what [contextPtr] belongs to */
+    private var isTinyAsr = false
     private var loadedModelPath: String? = null
     /** Per session: a finishing old session must not clear the flags of the one that followed it. */
     private class SessionFlags(running: Boolean) {
@@ -49,14 +53,17 @@ class WhisperEngine {
         releaseContextSync()
 
         return try {
-            val ptr = WhisperNative.init(modelFile.absolutePath)
+            val tinyAsr = TinyAsrNative.isModel(modelFile)
+            val ptr = if (tinyAsr) TinyAsrNative.init(modelFile.absolutePath, File(modelFile.parentFile, TinyAsrNative.VAD_FILE).absolutePath)
+                else WhisperNative.init(modelFile.absolutePath)
             if (ptr != 0L) {
                 contextPtr = ptr
+                isTinyAsr = tinyAsr
                 loadedModelPath = modelFile.absolutePath
-                Log.i(TAG, "Whisper model loaded successfully: ${modelFile.name}")
+                Log.i(TAG, "Model loaded successfully (TinyASR: $tinyAsr)")
                 true
             } else {
-                Log.e(TAG, "WhisperNative.init returned 0 for: ${modelFile.absolutePath}")
+                Log.e(TAG, "Native init returned 0 for: ${modelFile.absolutePath}")
                 false
             }
         } catch (e: Exception) {
@@ -75,33 +82,13 @@ class WhisperEngine {
         if (contextPtr != 0L) {
             try {
                 Log.i(TAG, "Releasing whisper context: $contextPtr")
-                WhisperNative.free(contextPtr)
+                if (isTinyAsr) TinyAsrNative.free(contextPtr) else WhisperNative.free(contextPtr)
             } catch (e: Exception) {
                 Log.e(TAG, "Error freeing whisper context", e)
             } finally {
                 contextPtr = 0L
                 loadedModelPath = null
             }
-        }
-    }
-
-    fun transcribeSync(samples: ShortArray, language: String?): String {
-        if (contextPtr == 0L || samples.isEmpty()) return ""
-        val pcm = trimLeadingAndTrailingSilence(samples)
-        if (pcm.isEmpty()) {
-            Log.d(TAG, "transcribeSync: Audio discarded as silence after trimming")
-            return ""
-        }
-
-        val floatPcm = FloatArray(pcm.size) { pcm[it] / 32768.0f }
-        val numThreads = minOf(4, maxOf(1, Runtime.getRuntime().availableProcessors()))
-        val lang = normalizeLanguageTag(language)
-        return try {
-            val raw = WhisperNative.transcribe(contextPtr, floatPcm, lang, numThreads, null, AudioWindow.FULL)
-            raw.trim()
-        } catch (e: Exception) {
-            Log.e(TAG, "transcribeSync failed", e)
-            ""
         }
     }
 
@@ -114,7 +101,7 @@ class WhisperEngine {
     ) {
         val flags = SessionFlags(running = true)
         current = flags
-        val language = normalizeLanguageTag(config?.languageTag)
+        var language = normalizeLanguageTag(config?.languageTag)
         val numThreads = if (config != null && config.cpuThreads > 0) {
             // not more threads than cores
             config.cpuThreads.coerceAtMost(maxOf(1, Runtime.getRuntime().availableProcessors()))
@@ -144,11 +131,20 @@ class WhisperEngine {
                 if (flags.cancelled.get()) return@execute
                 if (!loadModel(modelFile)) {
                     if (!flags.cancelled.get()) {
-                        callback.onError(VoiceConstants.VOICE_ERROR_MODEL_INVALID, "Failed to initialize Whisper model")
+                        callback.onError(VoiceConstants.VOICE_ERROR_MODEL_INVALID, "Failed to initialize the voice model")
                     }
                     return@execute
                 }
                 if (flags.cancelled.get()) return@execute
+                if (isTinyAsr) {
+                    val available = TinyAsrNative.languagesOf(contextPtr)
+                    val match = TinyAsrNative.matchLanguage(config?.languageTag, available)
+                    if (match == null) {
+                        callback.onError(VoiceConstants.VOICE_ERROR_MODEL_INVALID, unsupportedLanguageMessage(available))
+                        return@execute
+                    }
+                    language = match
+                }
                 val utterance = audio.get()
 
                 // Process full speech utterance on EOF
@@ -207,7 +203,7 @@ class WhisperEngine {
     private fun transcribeAndEmit(
         flags: SessionFlags,
         pcm: ShortArray,
-        language: String?,
+        language: String,
         threads: Int,
         prompt: String?,
         callback: IVoiceCallback
@@ -224,10 +220,14 @@ class WhisperEngine {
 
         val floatPcm = FloatArray(pcm.size) { pcm[it] / 32768.0f }
         return try {
-            val frames = AudioWindow.framesFor(pcm.size, SAMPLE_RATE, language)
-            val rawText = AudioWindow.recognize(frames, flags.cancelled::get) {
-                Log.i(TAG, "Transcribing with a window of $it frames (0: full)")
-                WhisperNative.transcribe(contextPtr, floatPcm, language, threads, prompt, it)
+            val rawText = if (isTinyAsr) {
+                TinyAsrNative.recognize(contextPtr, floatPcm, language, threads, prompt)
+            } else {
+                val frames = AudioWindow.framesFor(pcm.size, SAMPLE_RATE, language)
+                AudioWindow.recognize(frames, flags.cancelled::get) {
+                    Log.i(TAG, "Transcribing with a window of $it frames (0: full)")
+                    WhisperNative.transcribe(contextPtr, floatPcm, language, threads, prompt, it)
+                }
             }
             Log.i(TAG, "JNI transcribe returned ${rawText.length} chars")
             val finalText = rawText.trim()
@@ -316,7 +316,10 @@ class WhisperEngine {
     fun cancelSession() {
         current.cancelled.set(true)
         current.running.set(false)
-        if (WhisperNative.isNativeLoaded()) WhisperNative.abortTranscribe()
+        if (WhisperNative.isNativeLoaded()) {
+            WhisperNative.abortTranscribe()
+            TinyAsrNative.abortTranscribe()
+        }
     }
 
     companion object {
@@ -326,6 +329,12 @@ class WhisperEngine {
         private const val SILENCE_RMS = 0.001f // Sensitive peak threshold to reliably detect short words
         /** 30 minutes of 16-bit audio (about 58 MB), the keyboard's longest fixed setting; more is not buffered */
         internal const val MAX_BUFFERED_BYTES = SAMPLE_RATE * 2 * 60 * 30
+
+        /** Shown by the keyboard as it is */
+        internal fun unsupportedLanguageMessage(available: List<String>): String {
+            val names = available.map { Locale.forLanguageTag(it.replace('_', '-')).getDisplayLanguage(Locale.ENGLISH) }.distinct().joinToString()
+            return "This voice model only knows $names. Choose one of them as the voice language, or another model."
+        }
 
         // g_lang in whisper.cpp
         private val WHISPER_LANGUAGES = ("en zh de es ru ko fr ja pt tr pl ca nl ar sv it id hi fi vi he uk el ms cs ro " +

@@ -25,6 +25,10 @@ jobs:
           distribution: 'zulu'
           java-version: '17'
 
+      # the TinyASR library is written in Rust
+      - name: Add Rust Android targets
+        run: rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v3
 

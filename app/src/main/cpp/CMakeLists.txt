@@ -37,3 +37,33 @@ target_link_libraries(whisper_jni
     whisper
     log
 )
+
+# TinyASR (Rust, see tinyasr/VENDORED.md). rustup's cargo first: a distribution's Rust may be too old and has no Android targets
+find_program(CARGO cargo HINTS $ENV{HOME}/.cargo/bin NO_CMAKE_FIND_ROOT_PATH REQUIRED)
+set(TINYASR_RUSTFLAGS "")
+if (ANDROID_ABI STREQUAL "arm64-v8a")
+    set(TINYASR_TARGET aarch64-linux-android)
+elseif (ANDROID_ABI STREQUAL "armeabi-v7a")
+    set(TINYASR_TARGET armv7-linux-androideabi)
+    # its 32-bit ARM code is NEON assembly, which Rust does not turn on for this target
+    set(TINYASR_RUSTFLAGS "-Ctarget-feature=+neon")
+elseif (ANDROID_ABI STREQUAL "x86_64")
+    set(TINYASR_TARGET x86_64-linux-android)
+else()
+    message(FATAL_ERROR "No TinyASR target for ${ANDROID_ABI}")
+endif()
+set(TINYASR_LIB ${CMAKE_CURRENT_BINARY_DIR}/tinyasr/${TINYASR_TARGET}/release/libtinyasr.a)
+file(GLOB_RECURSE TINYASR_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tinyasr/src/*.rs)
+add_custom_command(
+    OUTPUT ${TINYASR_LIB}
+    COMMAND ${CMAKE_COMMAND} -E env "RUSTFLAGS=${TINYASR_RUSTFLAGS}"
+        ${CARGO} build --release --locked --features c-api --target ${TINYASR_TARGET}
+        --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/tinyasr/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/tinyasr
+    DEPENDS ${TINYASR_SOURCES} ${CMAKE_CURRENT_SOURCE_DIR}/tinyasr/Cargo.toml ${CMAKE_CURRENT_SOURCE_DIR}/tinyasr/Cargo.lock
+    VERBATIM
+)
+add_custom_target(tinyasr_build DEPENDS ${TINYASR_LIB})
+add_dependencies(whisper_jni tinyasr_build)
+target_sources(whisper_jni PRIVATE tinyasr_jni.cpp)
+target_include_directories(whisper_jni PRIVATE tinyasr/include)
+target_link_libraries(whisper_jni ${TINYASR_LIB})

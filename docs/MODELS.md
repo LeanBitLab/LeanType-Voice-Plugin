@@ -1,6 +1,53 @@
 # Voice Models for LeanType Voice Plugin
 
-The LeanType Offline Voice Plugin uses [whisper.cpp](https://github.com/ggerganov/whisper.cpp) for on-device speech recognition. Any quantized Whisper model in GGML format (`.bin`) can be imported into LeanType.
+The LeanType Offline Voice Plugin runs two kinds of models on the device: [TinyASR](https://github.com/dkaraush/tinyasr) packs (`.tzf` or `.tzf.gz`) and, with [whisper.cpp](https://github.com/ggerganov/whisper.cpp), any quantized Whisper model in GGML format (`.bin`). It holds one model at a time.
+
+---
+
+## TinyASR Models (Default)
+
+Small, fast and accurate for the languages they contain. They need voice plugin v1.1.0+ and LeanType v4.4.7-beta4+, and about 85 to 100 MB of memory. They don't detect the language: with **Auto-detect**, LeanType uses the keyboard language.
+
+| Languages | File Size | Direct Download |
+| :--- | :---: | :--- |
+| Amharic | 35 MB | [am.tzf.gz](https://github.com/dkaraush/tinyasr/raw/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/am.tzf.gz) |
+| Arabic | 30 MB | [ar.tzf.gz](https://github.com/dkaraush/tinyasr/raw/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/ar.tzf.gz) |
+| Belarusian | 35 MB | [be.tzf.gz](https://github.com/dkaraush/tinyasr/raw/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/be.tzf.gz) |
+| Bengali | 34 MB | [bn.tzf.gz](https://github.com/dkaraush/tinyasr/raw/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/bn.tzf.gz) |
+| Bulgarian, Serbian, Croatian, Bosnian, Slovenian, Macedonian | 35 MB | [bg-sr-hr-bs-sl-mk.tzf.gz](https://github.com/dkaraush/tinyasr/raw/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/bg-sr-hr-bs-sl-mk.tzf.gz) |
+| Burmese | 34 MB | [my.tzf.gz](https://github.com/dkaraush/tinyasr/raw/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/my.tzf.gz) |
+| Cantonese | 38 MB | [yue.tzf.gz](https://github.com/dkaraush/tinyasr/raw/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/yue.tzf.gz) |
+| Chinese (Simplified and Traditional) | 36 MB | [zh.tzf.gz](https://github.com/dkaraush/tinyasr/raw/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/zh.tzf.gz) |
+| Dutch, Swedish, Norwegian, Danish, Icelandic, Afrikaans | 37 MB | [nl-sv-no-da-is-af.tzf.gz](https://github.com/dkaraush/tinyasr/raw/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/nl-sv-no-da-is-af.tzf.gz) |
+| English, Khmer | 29 MB | [en-km.tzf.gz](https://github.com/dkaraush/tinyasr/raw/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/en-km.tzf.gz) |
+| English, Persian | 29 MB | [en-fa.tzf.gz](https://github.com/dkaraush/tinyasr/raw/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/en-fa.tzf.gz) |
+| English, Russian, Ukrainian | 32 MB | [en-ru-uk.tzf.gz](https://github.com/dkaraush/tinyasr/raw/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/en-ru-uk.tzf.gz) |
+| English, Spanish, Italian, Portuguese | 31 MB | [en-es-it-pt.tzf.gz](https://github.com/dkaraush/tinyasr/raw/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/en-es-it-pt.tzf.gz) |
+| French, German | 31 MB | [fr-de.tzf.gz](https://github.com/dkaraush/tinyasr/raw/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/fr-de.tzf.gz) |
+| Georgian, Armenian | 35 MB | [ka-hy.tzf.gz](https://github.com/dkaraush/tinyasr/raw/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/ka-hy.tzf.gz) |
+| Greek | 34 MB | [el.tzf.gz](https://github.com/dkaraush/tinyasr/raw/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/el.tzf.gz) |
+| Gujarati, Bengali, Punjabi, Sinhala, Odia, Assamese | 37 MB | [gu-bn-pa-si-or-as.tzf.gz](https://github.com/dkaraush/tinyasr/raw/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/gu-bn-pa-si-or-as.tzf.gz) |
+| Hebrew | 36 MB | [he.tzf.gz](https://github.com/dkaraush/tinyasr/raw/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/he.tzf.gz) |
+| Hindi, Marathi, Urdu | 30 MB | [hi-mr-ur.tzf.gz](https://github.com/dkaraush/tinyasr/raw/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/hi-mr-ur.tzf.gz) |
+| Hungarian, Finnish, Estonian | 36 MB | [hu-fi-et.tzf.gz](https://github.com/dkaraush/tinyasr/raw/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/hu-fi-et.tzf.gz) |
+| Indonesian, Malay | 30 MB | [id-ms.tzf.gz](https://github.com/dkaraush/tinyasr/raw/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/id-ms.tzf.gz) |
+| Japanese | 37 MB | [ja.tzf.gz](https://github.com/dkaraush/tinyasr/raw/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/ja.tzf.gz) |
+| Kazakh, Kyrgyz | 36 MB | [kk-ky.tzf.gz](https://github.com/dkaraush/tinyasr/raw/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/kk-ky.tzf.gz) |
+| Korean | 36 MB | [ko.tzf.gz](https://github.com/dkaraush/tinyasr/raw/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/ko.tzf.gz) |
+| Kurdish | 35 MB | [ku.tzf.gz](https://github.com/dkaraush/tinyasr/raw/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/ku.tzf.gz) |
+| Lithuanian, Latvian | 35 MB | [lt-lv.tzf.gz](https://github.com/dkaraush/tinyasr/raw/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/lt-lv.tzf.gz) |
+| Mongolian | 35 MB | [mn.tzf.gz](https://github.com/dkaraush/tinyasr/raw/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/mn.tzf.gz) |
+| Persian | 34 MB | [fa.tzf.gz](https://github.com/dkaraush/tinyasr/raw/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/fa.tzf.gz) |
+| Polish, Czech, Slovak | 30 MB | [pl-cs-sk.tzf.gz](https://github.com/dkaraush/tinyasr/raw/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/pl-cs-sk.tzf.gz) |
+| Romanian, Albanian | 35 MB | [ro-sq.tzf.gz](https://github.com/dkaraush/tinyasr/raw/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/ro-sq.tzf.gz) |
+| Tajik | 35 MB | [tg.tzf.gz](https://github.com/dkaraush/tinyasr/raw/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/tg.tzf.gz) |
+| Tamil, Telugu, Kannada, Malayalam | 37 MB | [ta-te-kn-ml.tzf.gz](https://github.com/dkaraush/tinyasr/raw/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/ta-te-kn-ml.tzf.gz) |
+| Tatar, Bashkir | 36 MB | [tt-ba.tzf.gz](https://github.com/dkaraush/tinyasr/raw/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/tt-ba.tzf.gz) |
+| Thai, Lao | 35 MB | [th-lo.tzf.gz](https://github.com/dkaraush/tinyasr/raw/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/th-lo.tzf.gz) |
+| Turkish, Azerbaijani | 30 MB | [tr-az.tzf.gz](https://github.com/dkaraush/tinyasr/raw/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/tr-az.tzf.gz) |
+| Turkmen | 35 MB | [tk.tzf.gz](https://github.com/dkaraush/tinyasr/raw/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/tk.tzf.gz) |
+| Uzbek | 33 MB | [uz.tzf.gz](https://github.com/dkaraush/tinyasr/raw/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/uz.tzf.gz) |
+| Vietnamese | 35 MB | [vi.tzf.gz](https://github.com/dkaraush/tinyasr/raw/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/vi.tzf.gz) |
 
 ---
 
@@ -54,9 +101,9 @@ Supports 99+ languages with automatic language detection or explicit language se
 
 ## 📥 How to Import a Model into LeanType
 
-1. Tap one of the **Download .bin** links above to download the model file to your Android device (usually saved to your `Downloads` folder).
+1. Tap one of the download links above to download the model file to your Android device (usually saved to your `Downloads` folder).
 2. Open **LeanType Settings → Plugins → Voice Input**.
-3. Tap **Whisper Models**.
-4. Tap **Import** on **Custom GGML Model**.
-5. Select the downloaded `.bin` file from your device storage.
+3. Tap **Manage & Download Models**.
+4. Tap **Import** on **Custom Model**.
+5. Select the downloaded file from your device storage.
 6. The model is imported into the plugin and ready to use ("Imported & Ready"). Use **Replace** to import another file or remove the custom model.

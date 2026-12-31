@@ -33,7 +33,7 @@ class VoiceEngineService : Service() {
             return VoiceEngineInfo(
                 contractVersion = VoiceConstants.VOICE_CONTRACT_VERSION,
                 pluginId = "com.leanbitlab.leantype.voice.offline",
-                displayName = "LeanType Voice Plugin (Whisper)",
+                displayName = "LeanType Voice Plugin",
                 supportsVosk = false,
                 supportsWhisper = true,
                 supportsHybrid = false
@@ -112,7 +112,7 @@ class VoiceEngineService : Service() {
             val whisperModelFile = modelManager.getModelDir(VoiceConstants.ENGINE_WHISPER)
             if (!modelManager.isModelReady(VoiceConstants.ENGINE_WHISPER)) {
                 try { audioInput.close() } catch (_: Exception) {}
-                callback.onError(VoiceConstants.VOICE_ERROR_MODEL_MISSING, "Whisper model not ready")
+                callback.onError(VoiceConstants.VOICE_ERROR_MODEL_MISSING, "Voice model not ready")
                 return
             }
 
