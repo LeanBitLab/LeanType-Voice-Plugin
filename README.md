@@ -42,10 +42,10 @@ This plugin provides fast, on-device offline speech-to-text capabilities using [
    - **Online Flavors (`Standard` / `Standard Full`)**: Download models directly inside the app with 1 tap.
    - **Offline Flavors (`Offline` / `Offline Lite`)**: Download a model in your browser (TinyASR `.tzf.gz` or Whisper `.bin`), then tap **Import** on **Custom Model** and select the file from device storage.
 
-### 3. TinyASR Models (LeanType v4.4.7-beta5+)
+### 3. TinyASR Models (LeanType v4.4.7+)
 
 > [!IMPORTANT]
-> TinyASR models need [LeanType v4.4.7-beta5](https://github.com/LeanBitLab/LeanType/releases/tag/beta-447-5) or newer. With older versions, including the stable v4.4.6, use Whisper models.
+> TinyASR models need [LeanType v4.4.7](https://github.com/LeanBitLab/LeanType/releases/tag/v4.4.7) or newer. With older versions, use Whisper models.
 
 [TinyASR](https://github.com/dkaraush/tinyasr) models are 30 to 40 MB each and know one to six languages. In our test with 160 recordings (English, German, French, Spanish) they made fewer errors than Whisper Base and were about 2 to 3 times faster on a mid-range phone. LeanType lists the ones for your keyboard languages first.
 
@@ -80,7 +80,7 @@ See [docs/MODELS.md](docs/MODELS.md) for direct download links.
 These options are in **Settings → Plugins → Voice Input** in LeanType:
 
 - **Silence Timeout**: How long a pause ends the recording automatically (default 3 seconds).
-- **Transcribe while speaking** *(LeanType v4.3.3+, off by default)*: Transcribes each part of a long dictation at every pause in speech, so less is left to process when you stop. Silence at the end of each part is cut before it is transcribed, which avoids invented trailing words. If the text field changes while you dictate, the rest is not inserted and a message is shown. With a TinyASR model, Voice Plugin v1.1.1 and LeanType v4.4.7-beta5 or newer, the words appear while you speak and are corrected as the sentence goes on; ✕ removes the text of that dictation.
+- **Transcribe while speaking** *(LeanType v4.3.3+, off by default)*: Transcribes each part of a long dictation at every pause in speech, so less is left to process when you stop. Silence at the end of each part is cut before it is transcribed, which avoids invented trailing words. If the text field changes while you dictate, the rest is not inserted and a message is shown. With a TinyASR model, Voice Plugin v1.1.1 and LeanType v4.4.7 or newer, the words appear while you speak and are corrected as the sentence goes on; ✕ removes the text of that dictation.
 - **Keep screen on**: Prevents the screen timeout while voice typing is active.
 - **Keep model in memory**: Keeps the model loaded for a chosen time (1, 5 or 15 minutes, or always) to avoid the reload delay, or unloads it right after the session.
 - **Language**: Follow the keyboard language, auto-detect (Whisper only), or pick a language that your model supports.
