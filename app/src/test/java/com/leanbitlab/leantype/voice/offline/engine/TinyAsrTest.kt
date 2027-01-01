@@ -16,16 +16,32 @@ class TinyAsrTest {
     @Test fun liveTextReplacesOnlyTheOpenWords() {
         fun words(text: String) = text.split(' ').map { it to false }
         val live = TinyAsrNative.LiveText()
-        live.open = words("Hello word")
+        live.show(words("Hello word"), false)
         assertEquals("Hello word", live.toString())
-        live.open = words("Hello world, how...")
+        live.show(words("Hello world, how..."), false)
         assertEquals("Hello world, how", live.toString())
         live.commit(words("Hello world."))
         assertEquals("Hello world.", live.toString())
-        live.open = words("How are")
+        live.show(words("How are"), false)
         assertEquals("Hello world. How are", live.toString())
         live.commit(listOf("你" to false, "好" to true))
         assertEquals("Hello world. 你好", live.toString())
+    }
+
+    @Test fun endOfALiveDictationKeepsTheWordsOnScreen() {
+        fun words(text: String) = text.split(' ').map { it to false }
+        // the last pass found nothing: no commit, only the engine's cleared display
+        val quiet = TinyAsrNative.LiveText()
+        quiet.commit(words("Hello world."))
+        quiet.show(words("How are"), false)
+        quiet.show(emptyList(), true)
+        assertEquals("Hello world. How are", quiet.toString())
+        // the last pass corrected the words
+        val heard = TinyAsrNative.LiveText()
+        heard.show(words("How old"), false)
+        heard.commit(words("How are you?"))
+        heard.show(emptyList(), true)
+        assertEquals("How are you?", heard.toString())
     }
 
     @Test fun languageTagsFindTheModelsCode() {

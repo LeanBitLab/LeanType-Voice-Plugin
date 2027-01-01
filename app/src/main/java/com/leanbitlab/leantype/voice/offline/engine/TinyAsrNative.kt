@@ -63,7 +63,7 @@ internal object TinyAsrNative {
                     val event = events.getJSONObject(i)
                     when (event.getString("type")) {
                         "commit" -> text.commit(wordsOf(event.getJSONArray("words")))
-                        "partial" -> text.open = wordsOf(event.getJSONArray("open")) + wordsOf(event.getJSONArray("tail"))
+                        "partial" -> text.show(wordsOf(event.getJSONArray("open")) + wordsOf(event.getJSONArray("tail")), samples == null)
                     }
                 }
                 val current = text.toString()
@@ -81,10 +81,18 @@ internal object TinyAsrNative {
     private fun wordsOf(array: JSONArray) =
         (0 until array.length()).map { array.getJSONObject(it).run { getString("text") to optBoolean("join") } }
 
-    /** The words of a live recognition: the final ones, then the [open] ones that can still change */
+    /** The words of a live recognition: the final ones, then the open ones that can still change */
     class LiveText {
         private val committed = ArrayList<Pair<String, Boolean>>()
-        var open: List<Pair<String, Boolean>> = emptyList()
+        private var open: List<Pair<String, Boolean>> = emptyList()
+
+        /**
+         * [words] replace the open ones, but not [atEnd]: what is open then was not made final, because the last pass over
+         * quiet speech can find nothing. The engine clears its display, the words the user saw have to stay.
+         */
+        fun show(words: List<Pair<String, Boolean>>, atEnd: Boolean) {
+            if (!atEnd) open = words
+        }
 
         fun commit(words: List<Pair<String, Boolean>>) {
             committed += words
