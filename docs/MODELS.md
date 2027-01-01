@@ -1,6 +1,6 @@
 # Voice Models for LeanType Voice Plugin
 
-The LeanType Offline Voice Plugin runs two kinds of models on the device: [TinyASR](https://github.com/dkaraush/tinyasr) packs (`.tzf` or `.tzf.gz`) and, with [whisper.cpp](https://github.com/ggerganov/whisper.cpp), any quantized Whisper model in GGML format (`.bin`). It holds one model at a time.
+The LeanType Offline Voice Plugin runs two kinds of models on the device: [TinyASR](https://github.com/dkaraush/tinyasr) packs (`.tzf` or `.tzf.gz`) and, with [whisper.cpp](https://github.com/ggerganov/whisper.cpp), any quantized Whisper model in GGML format (`.bin`). Only one model is in memory at a time.
 
 ---
 
