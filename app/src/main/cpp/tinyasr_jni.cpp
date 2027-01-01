@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <jni.h>
 #include <sched.h>
+#include <time.h>
 #include <atomic>
 #include <cstdio>
 #include <string>
@@ -36,6 +37,19 @@ static int pin_to_big_cores() {
         }
     }
     return sched_setaffinity(0, sizeof set, &set) == 0 ? big : 0;
+}
+
+// Live recognition: the words while the audio still comes in. Used by one thread from start to end.
+struct LiveSession {
+    tinyasr_session *session;
+    cpu_set_t before;
+    bool restore;
+};
+
+static double monotonic_seconds() {
+    timespec now{};
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return static_cast<double>(now.tv_sec) + static_cast<double>(now.tv_nsec) * 1e-9;
 }
 
 // as bytes: NewStringUTF wants modified UTF-8 and aborts on characters outside the BMP
@@ -120,6 +134,58 @@ Java_com_leanbitlab_leantype_voice_offline_engine_TinyAsrNative_transcribe(
     }
     if (restore) sched_setaffinity(0, sizeof before, &before);
     return file == nullptr ? nullptr : to_bytes(env, result);
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_leanbitlab_leantype_voice_offline_engine_TinyAsrNative_liveStart(
+        JNIEnv *env, jobject /* this */, jlong models, jstring language, jint threads, jbyteArray context) {
+    auto *m = reinterpret_cast<tinyasr_models *>(models);
+    auto *live = new LiveSession{};
+    live->restore = sched_getaffinity(0, sizeof live->before, &live->before) == 0;
+    const int big = pin_to_big_cores();
+    tinyasr_set_threads(m, big > 0 && big < threads ? big : threads);
+
+    const char *lang = env->GetStringUTFChars(language, nullptr);
+    char err[256] = "";
+    // low_cpu: a third less work on the phone, with nearly the same text
+    live->session = tinyasr_session_new(m, lang, monotonic_seconds, 0, 1, err, sizeof err);
+    env->ReleaseStringUTFChars(language, lang);
+    if (live->session == nullptr) {
+        LOGE("Failed to start live: %s", err);
+        if (live->restore) sched_setaffinity(0, sizeof live->before, &live->before);
+        delete live;
+        return 0;
+    }
+    if (context != nullptr) {
+        std::string words(env->GetArrayLength(context), '\0');
+        env->GetByteArrayRegion(context, 0, static_cast<jsize>(words.size()), reinterpret_cast<jbyte *>(&words[0]));
+        tinyasr_session_set_context(live->session, words.c_str(), nullptr, nullptr, 0);
+    }
+    return reinterpret_cast<jlong>(live);
+}
+
+// The events of these samples, or with null those of the end of the recording
+JNIEXPORT jbyteArray JNICALL
+Java_com_leanbitlab_leantype_voice_offline_engine_TinyAsrNative_livePush(
+        JNIEnv *env, jobject /* this */, jlong pointer, jfloatArray pcm_data) {
+    auto *live = reinterpret_cast<LiveSession *>(pointer);
+    const char *events;
+    if (pcm_data == nullptr) {
+        events = tinyasr_session_finish(live->session);
+    } else {
+        jfloat *samples = env->GetFloatArrayElements(pcm_data, nullptr);
+        events = tinyasr_session_push(live->session, samples, env->GetArrayLength(pcm_data));
+        env->ReleaseFloatArrayElements(pcm_data, samples, JNI_ABORT);
+    }
+    return to_bytes(env, events == nullptr ? "[]" : events);
+}
+
+JNIEXPORT void JNICALL
+Java_com_leanbitlab_leantype_voice_offline_engine_TinyAsrNative_liveFree(JNIEnv * /* env */, jobject /* this */, jlong pointer) {
+    auto *live = reinterpret_cast<LiveSession *>(pointer);
+    tinyasr_session_free(live->session);
+    if (live->restore) sched_setaffinity(0, sizeof live->before, &live->before);
+    delete live;
 }
 
 JNIEXPORT void JNICALL

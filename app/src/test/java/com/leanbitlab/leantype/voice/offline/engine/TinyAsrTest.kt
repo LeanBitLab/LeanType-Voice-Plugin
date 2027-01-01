@@ -13,6 +13,21 @@ class TinyAsrTest {
     @get:Rule val folder = TemporaryFolder()
     private val pack = listOf("en", "es", "it", "pt")
 
+    @Test fun liveTextReplacesOnlyTheOpenWords() {
+        fun words(text: String) = text.split(' ').map { it to false }
+        val live = TinyAsrNative.LiveText()
+        live.open = words("Hello word")
+        assertEquals("Hello word", live.toString())
+        live.open = words("Hello world, how...")
+        assertEquals("Hello world, how", live.toString())
+        live.commit(words("Hello world."))
+        assertEquals("Hello world.", live.toString())
+        live.open = words("How are")
+        assertEquals("Hello world. How are", live.toString())
+        live.commit(listOf("你" to false, "好" to true))
+        assertEquals("Hello world. 你好", live.toString())
+    }
+
     @Test fun languageTagsFindTheModelsCode() {
         assertEquals("en", TinyAsrNative.matchLanguage("en-US", pack))
         assertEquals("pt", TinyAsrNative.matchLanguage("pt-BR", pack))

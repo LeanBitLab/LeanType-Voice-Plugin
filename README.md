@@ -77,7 +77,7 @@ See [docs/MODELS.md](docs/MODELS.md) for direct download links.
 These options are in **Settings → Plugins → Voice Input** in LeanType:
 
 - **Silence Timeout**: How long a pause ends the recording automatically (default 3 seconds).
-- **Transcribe while speaking** *(LeanType v4.3.3+, off by default)*: Transcribes each part of a long dictation at every pause in speech, so less is left to process when you stop. Silence at the end of each part is cut before it is transcribed, which avoids invented trailing words. If the text field changes while you dictate, the rest is not inserted and a message is shown.
+- **Transcribe while speaking** *(LeanType v4.3.3+, off by default)*: Transcribes each part of a long dictation at every pause in speech, so less is left to process when you stop. Silence at the end of each part is cut before it is transcribed, which avoids invented trailing words. If the text field changes while you dictate, the rest is not inserted and a message is shown. With a TinyASR model, Voice Plugin v1.1.1 and LeanType v4.4.7-beta5 or newer, the words appear while you speak and are corrected as the sentence goes on; ✕ removes the text of that dictation.
 - **Keep screen on**: Prevents the screen timeout while voice typing is active.
 - **Keep model in memory**: Keeps the model loaded for a chosen time (1, 5 or 15 minutes, or always) to avoid the reload delay, or unloads it right after the session.
 - **Language**: Follow the keyboard language, auto-detect (Whisper only), or pick a language that your model supports.
