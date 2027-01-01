@@ -6,7 +6,7 @@ The LeanType Offline Voice Plugin runs two kinds of models on the device: [TinyA
 
 ## TinyASR Models (Default)
 
-Small, fast and accurate for the languages they contain. They need voice plugin v1.1.0+ and LeanType v4.4.7-beta4+, and about 85 to 100 MB of memory. They don't detect the language: with **Auto-detect**, LeanType uses the keyboard language. With voice plugin v1.1.1+ and LeanType v4.4.7-beta5+ you can install several packs: dictation uses the one that has the keyboard language.
+Small, fast and accurate for the languages they contain. **They need [LeanType v4.4.7-beta5](https://github.com/LeanBitLab/LeanType/releases/tag/beta-447-5) or newer** with the latest voice plugin, and about 85 to 100 MB of memory. They don't detect the language: with **Auto-detect**, LeanType uses the keyboard language. You can install several packs: dictation uses the one that has the keyboard language.
 
 | Languages | File Size | Direct Download |
 | :--- | :---: | :--- |
