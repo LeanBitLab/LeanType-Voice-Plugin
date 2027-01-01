@@ -19,6 +19,10 @@ internal object TinyAsrNative {
     private external fun languages(modelPtr: Long): ByteArray
     private external fun transcribe(modelPtr: Long, pcmData: FloatArray, language: String, threads: Int, context: ByteArray?): ByteArray?
 
+    private external fun liveStart(modelPtr: Long, language: String, threads: Int, context: ByteArray?): Long
+    private external fun livePush(livePtr: Long, pcmData: FloatArray?): ByteArray
+    private external fun liveFree(livePtr: Long)
+
     /** Makes a running [recognize] return early; it then returns partial text, which the caller must drop */
     external fun abortTranscribe()
 
@@ -38,6 +42,56 @@ internal object TinyAsrNative {
             (0 until array.length()).asSequence().map { array.getJSONObject(it) }
         }
         return cleanEnds(joinWords(words.map { it.getString("text") to it.optBoolean("join") }))
+    }
+
+    /**
+     * Recognizes audio while it is recorded: [nextSamples] waits for more and returns null at the end. [onText] gets the
+     * whole text so far when it has changed; later words can still correct it. Returns the final text.
+     */
+    fun recognizeLive(
+        modelPtr: Long, language: String, threads: Int, prompt: String?, nextSamples: () -> FloatArray?, onText: (String) -> Unit
+    ): String {
+        val live = liveStart(modelPtr, language, threads, prompt?.toByteArray())
+        if (live == 0L) error("TinyASR could not start")
+        try {
+            val text = LiveText()
+            var shown = ""
+            while (true) {
+                val samples = nextSamples()
+                val events = JSONArray(String(livePush(live, samples)))
+                for (i in 0 until events.length()) {
+                    val event = events.getJSONObject(i)
+                    when (event.getString("type")) {
+                        "commit" -> text.commit(wordsOf(event.getJSONArray("words")))
+                        "partial" -> text.open = wordsOf(event.getJSONArray("open")) + wordsOf(event.getJSONArray("tail"))
+                    }
+                }
+                val current = text.toString()
+                if (samples == null) return current
+                if (current != shown) {
+                    shown = current
+                    onText(current)
+                }
+            }
+        } finally {
+            liveFree(live)
+        }
+    }
+
+    private fun wordsOf(array: JSONArray) =
+        (0 until array.length()).map { array.getJSONObject(it).run { getString("text") to optBoolean("join") } }
+
+    /** The words of a live recognition: the final ones, then the [open] ones that can still change */
+    class LiveText {
+        private val committed = ArrayList<Pair<String, Boolean>>()
+        var open: List<Pair<String, Boolean>> = emptyList()
+
+        fun commit(words: List<Pair<String, Boolean>>) {
+            committed += words
+            open = emptyList()
+        }
+
+        override fun toString() = cleanEnds(joinWords(committed.asSequence() + open.asSequence()))
     }
 
     /** Drops marks that belong to nothing said: dots for an unfinished sentence, a second full stop, a quote that was never opened */

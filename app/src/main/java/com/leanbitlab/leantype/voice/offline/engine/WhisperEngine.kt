@@ -14,6 +14,8 @@ import java.nio.ByteOrder
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.FutureTask
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sqrt
 
@@ -110,6 +112,9 @@ class WhisperEngine {
         }
         val customPrompt = config?.customPrompt?.takeIf { it.isNotBlank() }
 
+        // text while speaking, only with TinyASR: Whisper needs the whole recording
+        val chunks = if (config?.mode == VoiceConstants.MODE_FAST) LinkedBlockingQueue<ByteArray>() else null
+
         var totalReadBytes = 0L
         // only the reader closes the pipe: closed elsewhere, its next read could hit the pipe of a later session
         val audio = FutureTask {
@@ -118,8 +123,12 @@ class WhisperEngine {
                 Log.i(TAG, "Dispatching callback.onSessionStarted")
                 callback.onSessionStarted()
                 // trimmed in the same expression, so the read buffers can be freed before transcription
-                trimLeadingAndTrailingSilence(toSamples(readAudio(inputStream, flags) { totalReadBytes += it }))
+                trimLeadingAndTrailingSilence(toSamples(readAudio(inputStream, flags) { buffer, size ->
+                    totalReadBytes += size
+                    chunks?.add(buffer.copyOf(size))
+                }))
             } finally {
+                chunks?.add(END_OF_AUDIO)
                 try { inputStream.close() } catch (_: Exception) {}
                 try { audioInput.close() } catch (_: Exception) {}
             }
@@ -144,6 +153,14 @@ class WhisperEngine {
                         return@execute
                     }
                     language = match
+                    if (chunks != null) {
+                        val text = TinyAsrNative.recognizeLive(
+                            contextPtr, language, numThreads, customPrompt, { nextSamples(chunks, flags) }
+                        ) { if (!flags.cancelled.get()) callback.onPartial(it) }
+                        audio.get() // throws if reading failed
+                        if (!flags.cancelled.get()) callback.onFinal(text)
+                        return@execute
+                    }
                 }
                 val utterance = audio.get()
 
@@ -184,7 +201,7 @@ class WhisperEngine {
     }
 
     /** Drains the host pipe until it closes or the session stops. Raw bytes: boxed samples need far more memory. */
-    private fun readAudio(input: FileInputStream, flags: SessionFlags, onRead: (Int) -> Unit): ByteArray {
+    private fun readAudio(input: FileInputStream, flags: SessionFlags, onRead: (ByteArray, Int) -> Unit): ByteArray {
         val audio = ByteArrayOutputStream()
         val byteBuffer = ByteArray(FRAME_SIZE_BYTES)
         while (flags.running.get()) {
@@ -193,11 +210,33 @@ class WhisperEngine {
                 Log.i(TAG, "EOF reached on audio input stream ($bytesRead)")
                 break
             }
-            onRead(bytesRead)
+            onRead(byteBuffer, bytesRead)
             // bounded, so an endless stream can't use up the memory
             audio.write(byteBuffer, 0, minOf(bytesRead, MAX_BUFFERED_BYTES - audio.size()))
         }
         return audio.toByteArray()
+    }
+
+    /** Waits for audio and returns all there is, so recognition catches up after a slow step. Null at the end or if cancelled. */
+    private fun nextSamples(chunks: LinkedBlockingQueue<ByteArray>, flags: SessionFlags): FloatArray? {
+        var first: ByteArray?
+        do {
+            if (flags.cancelled.get()) return null
+            first = chunks.poll(200, TimeUnit.MILLISECONDS)
+        } while (first == null)
+        val bytes = ByteArrayOutputStream()
+        var chunk: ByteArray? = first
+        while (chunk != null && chunk !== END_OF_AUDIO) {
+            bytes.write(chunk)
+            // a read can end in the middle of a sample
+            chunk = if (bytes.size() % 2 == 0) chunks.poll() else chunks.take()
+        }
+        if (chunk === END_OF_AUDIO) {
+            if (bytes.size() == 0) return null
+            chunks.add(END_OF_AUDIO) // for the next call
+        }
+        val samples = toSamples(bytes.toByteArray())
+        return FloatArray(samples.size) { samples[it] / 32768.0f }
     }
 
     private fun transcribeAndEmit(
@@ -325,6 +364,7 @@ class WhisperEngine {
     companion object {
         private const val TAG = "WhisperEngine"
         private const val SAMPLE_RATE = 16000
+        private val END_OF_AUDIO = ByteArray(0)
         private const val FRAME_SIZE_BYTES = 960 // 30ms @ 16kHz 16-bit mono
         private const val SILENCE_RMS = 0.001f // Sensitive peak threshold to reliably detect short words
         /** 30 minutes of 16-bit audio (about 58 MB), the keyboard's longest fixed setting; more is not buffered */
